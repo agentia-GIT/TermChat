@@ -1,0 +1,323 @@
+#include "engine.h"
+
+#include "chat.h"
+#include "ggml-backend.h"
+#include "llama.h"
+
+#include <atomic>
+#include <cmath>
+#include <ctime>
+#include <memory>
+
+namespace tc {
+namespace {
+
+std::atomic<bool> g_busy{false};
+std::atomic<ULONGLONG> g_last{0};
+std::atomic<int> g_keep{10};
+
+struct Engine {
+    llama_model * model = nullptr;
+    llama_context * ctx = nullptr;
+    common_chat_templates_ptr tmpls;
+    std::string signature, note;
+    std::vector<llama_token> cached;      // jetons déjà calculés dans le contexte
+
+    void unload() {
+        tmpls.reset();
+        if (ctx) llama_free(ctx);
+        if (model) llama_model_free(model);
+        ctx = nullptr; model = nullptr; signature.clear(); cached.clear();
+    }
+
+    bool tryLoad(const Config & c, int layers) {
+        llama_model_params mp = llama_model_default_params();
+        mp.n_gpu_layers = layers;
+        ggml_backend_dev_t none[] = {nullptr};
+        if (layers == 0) mp.devices = none;   // processeur strict : aucun calcul envoyé au GPU
+        model = llama_model_load_from_file(c.model.c_str(), mp);
+        if (!model) return false;
+        llama_context_params cp = llama_context_default_params();
+        SYSTEM_INFO si; GetSystemInfo(&si);
+        int threads = std::max(1, (int) si.dwNumberOfProcessors / 2);
+        cp.n_ctx = c.ctx; cp.n_batch = 512; cp.n_threads = threads; cp.n_threads_batch = threads;
+        ctx = llama_init_from_model(model, cp);
+        if (!ctx) { llama_model_free(model); model = nullptr; return false; }
+        return true;
+    }
+
+    bool ensure(const Config & c, HANDLE pipe, std::string & err) {
+        std::string sig = c.model + "|" + std::to_string(c.gpu_layers) + "|" + std::to_string(c.ctx);
+        if (model && sig == signature) return true;
+        unload();
+        note.clear();
+        if (c.model.empty()) { err = "aucun modèle configuré. Lancez : mj --config"; return false; }
+        if (GetFileAttributesW(widen(c.model).c_str()) == INVALID_FILE_ATTRIBUTES) {
+            err = "modèle introuvable : " + c.model; return false;
+        }
+        sendFrame(pipe, 'S', "Chargement du modèle...");
+        if (!tryLoad(c, c.gpu_layers)) {
+            if (c.gpu_layers == 0 || !tryLoad(c, 0)) {
+                err = "échec du chargement (fichier GGUF invalide, architecture non gérée ou mémoire insuffisante).";
+                return false;
+            }
+            note = "Mémoire GPU insuffisante : modèle chargé sur le processeur (réduisez les couches GPU).";
+            sendFrame(pipe, 'S', note);
+        }
+        try {
+            tmpls = common_chat_templates_init(model, "");
+        } catch (const std::exception &) {
+            tmpls = common_chat_templates_init(model, "chatml");
+        }
+        signature = sig;
+        return true;
+    }
+};
+
+std::string systemPrompt(const Config & c, const std::string & cwd) {
+    char date[32] = "";
+    time_t now = time(nullptr);
+    strftime(date, sizeof date, "%Y-%m-%d", localtime(&now));
+    std::string s =
+        "Tu es TermChat, un assistant dans l'invite de commandes Windows (cmd.exe).\n"
+        "Réponds dans la langue de l'utilisateur, de façon courte, sans mise en forme Markdown superflue.\n"
+        "Si l'utilisateur demande une action ou une information qui nécessite d'exécuter quelque chose sur "
+        "l'ordinateur, écris une phrase d'explication puis UN SEUL bloc ```cmd contenant les commandes "
+        "Windows valides pour cmd.exe (pour PowerShell : powershell -NoProfile -Command \"...\"). "
+        "Le programme demandera confirmation avant d'exécuter : ne prétends jamais avoir déjà exécuté "
+        "une commande et n'invente pas son résultat.\n"
+        "Pour une simple question, réponds sans bloc de commande.\n"
+        "Dossier courant : " + cwd + "\nDate : " + date + "\n";
+    if (!c.system.empty()) s += c.system + "\n";
+    return s;
+}
+
+// Les jetons spéciaux ne sont reconnus que dans le texte du gabarit, jamais dans la saisie de l'utilisateur.
+std::vector<llama_token> tokenize(const llama_vocab * v, const common_chat_prompt & prompt) {
+    std::vector<llama_token> out;
+    for (auto & part : prompt.parts) {
+        if (part.text.empty()) continue;
+        const bool first = out.empty(), special = !part.is_input();
+        const char * p = part.text.data();
+        const int len = (int) part.text.size();
+        int n = -llama_tokenize(v, p, len, nullptr, 0, first, special);
+        if (n <= 0) continue;
+        std::vector<llama_token> t(n);
+        n = llama_tokenize(v, p, len, t.data(), n, first, special);
+        if (n > 0) out.insert(out.end(), t.begin(), t.begin() + n);
+    }
+    return out;
+}
+
+// Retire un caractère UTF-8 incomplet en fin de chaîne.
+size_t completeUtf8(const std::string & s) {
+    size_t n = s.size();
+    for (size_t back = 1; back <= 3 && back <= n; ++back) {
+        unsigned char c = s[n - back];
+        if ((c & 0xC0) == 0x80) continue;
+        size_t need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        return need > back ? n - back : n;
+    }
+    return n;
+}
+
+bool alive(HANDLE pipe) { DWORD avail = 0; return PeekNamedPipe(pipe, nullptr, 0, nullptr, &avail, nullptr) != 0; }
+
+void generate(Engine & e, const Config & c, const std::string & cwd, std::vector<Message> history, HANDLE pipe) {
+    std::string err;
+    if (!e.ensure(c, pipe, err)) { sendFrame(pipe, 'E', err); return; }
+
+    const llama_vocab * vocab = llama_model_get_vocab(e.model);
+    const int n_ctx = (int) llama_n_ctx(e.ctx);
+    const int reserve = std::min(c.max_tokens, n_ctx / 2);
+
+    // Construction du prompt ; les échanges les plus anciens sont oubliés si le contexte déborde.
+    common_chat_params params;
+    std::vector<llama_token> tokens;
+    for (;;) {
+        common_chat_templates_inputs in;
+        common_chat_msg sys; sys.role = "system"; sys.content = systemPrompt(c, cwd);
+        in.messages.push_back(sys);
+        for (auto & m : history) {
+            common_chat_msg x; x.role = m.role; x.content = m.content;
+            in.messages.push_back(x);
+        }
+        in.enable_thinking = false;
+        in.reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
+        try {
+            params = common_chat_templates_apply(e.tmpls.get(), in);
+        } catch (const std::exception &) {      // gabarit sans rôle "system"
+            in.messages.erase(in.messages.begin());
+            in.messages.front().content = sys.content + "\n" + in.messages.front().content;
+            params = common_chat_templates_apply(e.tmpls.get(), in);
+        }
+        tokens = tokenize(vocab, params.prompt);
+        if (tokens.empty()) { sendFrame(pipe, 'E', "gabarit de conversation non pris en charge."); return; }
+        if ((int) tokens.size() <= n_ctx - reserve) break;
+        if (history.size() <= 1) { sendFrame(pipe, 'E', "texte trop long pour le contexte configuré."); return; }
+        history.erase(history.begin());
+        while (history.size() > 1 && history.front().role != "user") history.erase(history.begin());
+    }
+
+    // Ne recalcule que ce qui suit le début commun avec la demande précédente.
+    size_t same = 0;
+    while (same < e.cached.size() && same + 1 < tokens.size() && e.cached[same] == tokens[same]) ++same;
+    llama_memory_t mem = llama_get_memory(e.ctx);
+    if (same == 0 || !llama_memory_seq_rm(mem, 0, (llama_pos) same, -1)) {
+        llama_memory_clear(mem, true);
+        same = 0;
+    }
+    e.cached.assign(tokens.begin(), tokens.begin() + same);
+    for (size_t i = same; i < tokens.size(); i += 512) {
+        if (!sendFrame(pipe, 'K')) return;
+        int n = (int) std::min<size_t>(512, tokens.size() - i);
+        if (llama_decode(e.ctx, llama_batch_get_one(tokens.data() + i, n)) != 0) {
+            llama_memory_clear(mem, true); e.cached.clear();
+            sendFrame(pipe, 'E', "erreur de calcul du modèle."); return;
+        }
+        e.cached.insert(e.cached.end(), tokens.begin() + i, tokens.begin() + i + n);
+    }
+
+    std::unique_ptr<llama_sampler, void (*)(llama_sampler *)> smpl(
+        llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
+    llama_sampler_chain_add(smpl.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.05f, 0.0f, 0.0f));
+    if (c.temperature <= 0.0f) {
+        llama_sampler_chain_add(smpl.get(), llama_sampler_init_greedy());
+    } else {
+        llama_sampler_chain_add(smpl.get(), llama_sampler_init_top_k(40));
+        llama_sampler_chain_add(smpl.get(), llama_sampler_init_top_p(0.95f, 1));
+        llama_sampler_chain_add(smpl.get(), llama_sampler_init_temp(c.temperature));
+        llama_sampler_chain_add(smpl.get(), llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+    }
+
+    common_chat_parser_params pp(params);
+    pp.parser = params.parser;
+
+    std::string raw, sent;
+    auto flush = [&](bool last) {
+        std::string visible;
+        try {
+            visible = common_chat_parse(common_chat_input(raw.substr(0, completeUtf8(raw))), !last, pp).content;
+        } catch (const std::exception &) {
+            if (!last) return sendFrame(pipe, 'K');
+            visible = raw;
+        }
+        size_t a = visible.find_first_not_of(" \r\n\t");
+        visible = a == std::string::npos ? "" : visible.substr(a);
+        if (visible.size() > sent.size() && visible.compare(0, sent.size(), sent) == 0) {
+            std::string delta = visible.substr(sent.size());
+            delta.resize(completeUtf8(delta));
+            sent += delta;
+            return sendFrame(pipe, 'T', delta);
+        }
+        return sendFrame(pipe, 'K');
+    };
+
+    int pos = (int) tokens.size();
+    bool stopped = false;
+    for (int i = 0; i < c.max_tokens && pos < n_ctx && !stopped; ++i, ++pos) {
+        llama_token tok = llama_sampler_sample(smpl.get(), e.ctx, -1);
+        if (llama_vocab_is_eog(vocab, tok)) break;
+        char buf[512];
+        int n = llama_token_to_piece(vocab, tok, buf, sizeof buf, 0, true);
+        if (n > 0) raw.append(buf, n);
+        for (auto & stop : params.additional_stops) {
+            size_t at = stop.empty() ? std::string::npos : raw.find(stop);
+            if (at != std::string::npos) { raw.resize(at); stopped = true; }
+        }
+        if (!flush(false) || !alive(pipe)) return;         // client parti : on arrête
+        if (!stopped) {
+            if (llama_decode(e.ctx, llama_batch_get_one(&tok, 1)) != 0) break;
+            e.cached.push_back(tok);
+        }
+    }
+    flush(true);
+    if (sent.empty()) sendFrame(pipe, 'T', "(réponse vide : augmentez le nombre maximal de tokens ou essayez un autre modèle)");
+    sendFrame(pipe, 'D');
+}
+
+DWORD WINAPI watchdog(void *) {
+    for (;;) {
+        Sleep(1000);
+        ULONGLONG limit = g_keep.load() * 60000ULL;
+        if (!g_busy.load() && GetTickCount64() - g_last.load() > std::max<ULONGLONG>(limit, 5000)) ExitProcess(0);
+    }
+}
+
+void silentLog(ggml_log_level, const char *, void *) {}
+
+// Tube réservé à l'utilisateur courant, inaccessible depuis le réseau.
+HANDLE createPipe() {
+    HANDLE token = nullptr;
+    char buf[256]; DWORD len = 0;
+    LPWSTR sid = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return INVALID_HANDLE_VALUE;
+    bool ok = GetTokenInformation(token, TokenUser, buf, sizeof buf, &len) &&
+              ConvertSidToStringSidW(((TOKEN_USER *) buf)->User.Sid, &sid);
+    CloseHandle(token);
+    if (!ok) return INVALID_HANDLE_VALUE;
+    std::wstring sddl = L"D:P(A;;GA;;;" + std::wstring(sid) + L")";
+    LocalFree(sid);
+    SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, FALSE};
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sa.lpSecurityDescriptor, nullptr))
+        return INVALID_HANDLE_VALUE;
+    HANDLE h = CreateNamedPipeW(pipeName().c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, &sa);
+    LocalFree(sa.lpSecurityDescriptor);
+    return h;
+}
+
+} // namespace
+
+int runServer() {
+    HANDLE pipe = createPipe();
+    if (pipe == INVALID_HANDLE_VALUE) return 0;     // un service tourne déjà
+
+    g_last = GetTickCount64();
+    g_keep = loadConfig().keep_minutes;
+    CloseHandle(CreateThread(nullptr, 0, watchdog, nullptr, 0, nullptr));
+
+    llama_log_set(silentLog, nullptr);
+    ggml_backend_load_all_from_path(narrow(exeDir()).c_str());
+    llama_backend_init();
+    Engine engine;
+
+    for (;;) {
+        if (!ConnectNamedPipe(pipe, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) {
+            DisconnectNamedPipe(pipe); continue;
+        }
+        g_busy = true;
+        bool quit = false;
+        char type; std::string data;
+        if (recvFrame(pipe, type, data)) {
+            if (type == 'X') { sendFrame(pipe, 'D'); quit = true; }
+            else if (type == 'I') {
+                Config c = loadConfig();
+                sendFrame(pipe, 'T', engine.model ? "Modèle en mémoire : " + c.model : "Service actif, aucun modèle chargé.");
+                if (!engine.note.empty()) sendFrame(pipe, 'S', engine.note);
+                sendFrame(pipe, 'D');
+            } else if (type == 'Q') {
+                Config c = loadConfig();
+                g_keep = c.keep_minutes;
+                std::string cwd; std::vector<Message> msgs;
+                decodeMessages(data, cwd, msgs);
+                try {
+                    if (msgs.empty()) sendFrame(pipe, 'E', "demande vide.");
+                    else generate(engine, c, cwd, msgs, pipe);
+                } catch (const std::exception & ex) {
+                    sendFrame(pipe, 'E', std::string("erreur : ") + ex.what());
+                }
+                quit = c.keep_minutes == 0;
+            }
+            FlushFileBuffers(pipe);
+        }
+        DisconnectNamedPipe(pipe);
+        g_last = GetTickCount64();
+        g_busy = false;
+        if (quit) break;
+    }
+    CloseHandle(pipe);
+    ExitProcess(0);     // libération mémoire par le système
+}
+
+} // namespace tc

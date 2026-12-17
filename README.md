@@ -1,0 +1,40 @@
+# TermChat
+
+Assistant local pour l'invite de commandes Windows. Le programme charge lui-même un modèle **GGUF**
+avec llama.cpp intégré : ni Ollama, ni serveur web, ni passerelle.
+
+## Installation
+1. Télécharger `TermChat-windows-x64.zip` (page *Releases*), décompresser, lancer `install.cmd`.
+2. Ouvrir une nouvelle invite de commandes, taper `mj --config`, choisir le fichier `.gguf`, tester.
+
+Windows 10/11 x64. GPU via Vulkan (pilote NVIDIA, AMD ou Intel à jour), sinon processeur.
+
+## Utilisation
+| Commande | Effet |
+|---|---|
+| `mj quel est mon adresse IP` | réponse, commande proposée et exécutée après confirmation |
+| `mj` | conversation |
+| `type log.txt \| mj explique` | analyse d'un texte (aucune commande exécutée) |
+| `mj --config` | réglages, test, mises à jour |
+| `mj --oubli` / `--stop` / `--status` | mémoire, déchargement, état |
+
+Mettre la phrase entre guillemets si elle contient `| & < > ^`.
+Les commandes s'exécutent dans un `cmd` enfant : `cd` ou `set` ne modifient pas la fenêtre courante.
+
+## Mémoire
+- **Modèle chargé (min)** : le modèle reste en RAM/VRAM, les questions suivantes partent sans rechargement.
+- **Mémoire (échanges)** : nombre de questions/réponses retenues entre deux appels `mj` (0 = aucune).
+- Le début de conversation déjà calculé est réutilisé quand le modèle le permet.
+
+La mémoire est un fichier non chiffré : `%APPDATA%\TermChat\memoire.dat`.
+
+## Mise à jour
+Bouton **Vérifier / Mettre à jour**. Le dépôt étant privé, créer un jeton GitHub *fine-grained*
+limité à ce dépôt, permission **Contents : Read-only**, et le saisir une fois dans la fenêtre
+(il est chiffré avec la protection Windows du compte). L'archive est vérifiée par SHA-256.
+
+## Publier une version
+Modifier `VERSION` (ex. `1.0.1`) et pousser sur `main` : GitHub Actions compile et publie.
+
+## Compiler
+`./build.sh` sur Ubuntu 24.04 (paquets listés en tête du script).
