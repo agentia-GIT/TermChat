@@ -7,7 +7,7 @@ OUT="${OUT:-$ROOT/build}"
 TAG="$(cat "$ROOT/build-tools/LLAMA_TAG")"
 VERSION="$(tr -d ' \r\n' < "$ROOT/VERSION")"
 LLAMA="$OUT/llama.cpp"
-B="$OUT/llama-build"
+B="$OUT/llama-static"
 DEPS="$OUT/deps"
 JOBS="${JOBS:-$(nproc)}"
 
@@ -19,6 +19,7 @@ cp -r /usr/include/vulkan /usr/include/vk_video /usr/include/spirv "$DEPS/inc/"
   nm -D --defined-only /usr/lib/x86_64-linux-gnu/libvulkan.so.1 | awk '$3 ~ /^vk/{sub(/@.*/,"",$3); print $3}'
 } > "$DEPS/lib/vulkan-1.def"
 x86_64-w64-mingw32-dlltool -d "$DEPS/lib/vulkan-1.def" -l "$DEPS/lib/libvulkan-1.a"
+x86_64-w64-mingw32-dlltool -d "$DEPS/lib/vulkan-1.def" -y "$DEPS/lib/libvulkan-delay.a"
 
 cat > "$OUT/mingw.cmake" <<EOT
 set(CMAKE_SYSTEM_NAME Windows)
@@ -33,7 +34,8 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 EOT
 
 cmake -S "$LLAMA" -B "$B" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$OUT/mingw.cmake" -DCMAKE_BUILD_TYPE=Release \
-  -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF \
+  -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF \
+  -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON \
   -DGGML_VULKAN=ON -DVulkan_INCLUDE_DIR="$DEPS/inc" -DVulkan_LIBRARY="$DEPS/lib/libvulkan-1.a" \
   -DVulkan_GLSLC_EXECUTABLE=/usr/bin/glslc -DSPIRV-Headers_DIR="$ROOT/build-tools" -DTERMCHAT_DEPS="$DEPS" \
   -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=OFF \
@@ -45,25 +47,16 @@ FLAGS=(-std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-
        -D_WIN32_WINNT=0x0A00 -DUNICODE -D_UNICODE "-DTC_VERSION=\"$VERSION\""
        -isystem "$LLAMA/include" -isystem "$LLAMA/ggml/include" -isystem "$LLAMA/common" -isystem "$LLAMA/vendor")
 (cd "$ROOT/src" && x86_64-w64-mingw32-windres app.rc "$OUT/obj/app.o")
-$CXX "${FLAGS[@]}" -c "$ROOT/src/engine.cpp" -o "$OUT/obj/engine.o"
-$CXX "${FLAGS[@]}" -c "$ROOT/src/mj.cpp" -o "$OUT/obj/mj.o"
-$CXX -municode -mconsole "$OUT/obj/mj.o" "$OUT/obj/engine.o" "$OUT/obj/app.o" -o "$OUT/mj.exe" \
-  $(find "$B" -name 'libllama-common.dll.a' -o -name 'libllama.dll.a' | sort) \
-  $(find "$B" -name 'libggml.dll.a' -o -name 'libggml-base.dll.a') -lshell32 -ladvapi32 -lole32 -luuid -s
-$CXX "${FLAGS[@]}" -municode -mwindows -static "$ROOT/src/gui.cpp" "$OUT/obj/app.o" -o "$OUT/TermChat.exe" \
-  -lcomctl32 -lcomdlg32 -lgdi32 -ladvapi32 -lshell32 -lwinhttp -lcrypt32 -lbcrypt -s
-
-# Assemblage du paquet
-rm -rf -- "${OUT:?}/package"
-mkdir -p "$OUT/package"
-cp "$OUT/mj.exe" "$OUT/TermChat.exe" "$B"/bin/*.dll "$ROOT/install.cmd" "$OUT/package/"
-for dll in libstdc++-6.dll libgcc_s_seh-1.dll libwinpthread-1.dll; do
-  f="$($CXX -print-file-name=$dll)"
-  [ -f "$f" ] || f="/usr/x86_64-w64-mingw32/lib/$dll"
-  cp "$f" "$OUT/package/"
+for f in engine mj gui; do
+  $CXX "${FLAGS[@]}" -c "$ROOT/src/$f.cpp" -o "$OUT/obj/$f.o"
 done
-cp "$LLAMA/LICENSE" "$OUT/package/LICENSE-llama.cpp.txt"
-x86_64-w64-mingw32-strip "$OUT"/package/*.dll
+# Un seul exécutable, entièrement statique ; vulkan-1.dll est chargée seulement si présente.
+mapfile -t LIBS < <(find "$B" -name '*.a' ! -name '*.dll.a' | sort)
+$CXX -municode -mconsole -static "$OUT/obj/mj.o" "$OUT/obj/engine.o" "$OUT/obj/gui.o" "$OUT/obj/app.o" \
+  -Wl,--start-group "${LIBS[@]}" -Wl,--end-group "$DEPS/lib/libvulkan-delay.a" \
+  -lcomctl32 -lcomdlg32 -lgdi32 -ladvapi32 -lshell32 -lole32 -luuid -lwinhttp -lcrypt32 -lbcrypt -lws2_32 \
+  -o "$OUT/TermChat.exe" -s
+
 rm -f -- "$OUT/TermChat-windows-x64.zip"
-(cd "$OUT/package" && zip -q -9 -r "$OUT/TermChat-windows-x64.zip" .)
-echo "Paquet : $OUT/TermChat-windows-x64.zip (version $VERSION)"
+(cd "$OUT" && zip -q -9 TermChat-windows-x64.zip TermChat.exe)
+echo "Exécutable : $OUT/TermChat.exe (version $VERSION)"

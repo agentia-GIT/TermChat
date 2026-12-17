@@ -296,7 +296,8 @@ int runServer() {
     CloseHandle(CreateThread(nullptr, 0, watchdog, nullptr, 0, nullptr));
 
     llama_log_set(silentLog, nullptr);
-    ggml_backend_load_all_from_path(narrow(exeDir()).c_str());
+    // vulkan-1.dll est chargée à la demande : sans pilote Vulkan, calcul sur le processeur.
+    if (!LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) _putenv("GGML_DISABLE_VULKAN=1");
     llama_backend_init();
     Engine engine;
 

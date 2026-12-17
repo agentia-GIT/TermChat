@@ -2,6 +2,7 @@
 #include "command.h"
 #include "common.h"
 #include "engine.h"
+#include "gui.h"
 
 #include <shellapi.h>
 #include <shlobj.h>
@@ -219,9 +220,20 @@ int control(char type) {
     return 0;
 }
 
+// Ouvre la fenêtre dans un processus séparé : l'invite de commandes reste disponible.
 int openGui() {
-    std::wstring gui = exeDir() + L"\\TermChat.exe";
-    return (INT_PTR) ShellExecuteW(nullptr, L"open", gui.c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32 ? 0 : 1;
+    std::wstring exe = exePath(), cmd = L"\"" + exe + L"\" --gui";
+    STARTUPINFOW si = {}; si.cb = sizeof si;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) return 1;
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return 0;
+}
+
+// Double-clic : la console a été créée pour nous seuls.
+bool doubleClicked() {
+    DWORD pids[2];
+    return GetConsoleProcessList(pids, 2) == 1;
 }
 
 void help() {
@@ -253,6 +265,8 @@ std::string rawArguments() {
 int wmain() {
     std::string args = rawArguments();
     if (args == "--serve") return runServer();
+    if (args == "--gui") return runGui();
+    if (args.empty() && doubleClicked()) { FreeConsole(); return runGui(); }
     if (args == "--help" || args == "-h" || args == "/?") { help(); return 0; }
     if (args == "--config") return openGui();
     if (args == "--stop") return control('X');

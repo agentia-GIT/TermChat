@@ -12,7 +12,7 @@ namespace tc { namespace upd {
 
 const wchar_t * const HOST = L"api.github.com";
 const wchar_t * const LATEST = L"/repos/agentia-GIT/TermChat/releases/latest";
-const char * const ASSET = "TermChat-windows-x64.zip";
+const char * const ASSET = "TermChat.exe";
 
 struct Release { std::string version, url, sha256; };
 
@@ -123,22 +123,8 @@ inline std::string sha256(const std::string & data) {
     return s;
 }
 
-inline std::vector<std::wstring> list(const std::wstring & dir) {
-    std::vector<std::wstring> out;
-    WIN32_FIND_DATAW d;
-    HANDLE f = FindFirstFileW((dir + L"\\*").c_str(), &d);
-    if (f == INVALID_HANDLE_VALUE) return out;
-    do if (!(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) out.push_back(d.cFileName);
-    while (FindNextFileW(f, &d));
-    FindClose(f);
-    return out;
-}
-
-// Supprime les anciens fichiers laissés par la mise à jour précédente.
-inline void cleanup() {
-    for (auto & n : list(exeDir()))
-        if (n.size() > 4 && n.compare(n.size() - 4, 4, L".old") == 0) DeleteFileW((exeDir() + L"\\" + n).c_str());
-}
+// Supprime l'ancien exécutable laissé par la mise à jour précédente.
+inline void cleanup() { DeleteFileW((exePath() + L".old").c_str()); }
 
 inline void stopService() {
     std::string err;
@@ -151,66 +137,98 @@ inline void stopService() {
     Sleep(1000);
 }
 
-// Télécharge, vérifie l'empreinte, extrait puis remplace les fichiers (retour arrière si échec).
+// Télécharge, vérifie l'empreinte puis remplace l'exécutable (retour arrière si échec).
 inline bool install(const Release & r, std::string & message) {
     const std::string prefix = "https://api.github.com/";
     if (r.url.compare(0, prefix.size(), prefix) != 0) { message = "Adresse de téléchargement inattendue."; return false; }
-    std::string zip;
-    int code = httpGet(HOST, widen(r.url.substr(prefix.size() - 1)), loadToken(), L"application/octet-stream", zip, 512u << 20);
+    std::string exe;
+    int code = httpGet(HOST, widen(r.url.substr(prefix.size() - 1)), loadToken(), L"application/octet-stream", exe, 512u << 20);
     if (code != 200) { message = "Téléchargement impossible (code " + std::to_string(code) + ")."; return false; }
-    if (r.sha256.empty() || sha256(zip) != r.sha256) { message = "Empreinte SHA-256 absente ou incorrecte : mise à jour annulée."; return false; }
-
-    std::wstring dir = exeDir(), stage = dir + L"\\maj-" + std::to_wstring(GetTickCount64());
-    std::wstring archive = stage + L"\\paquet.zip";
-    if (!CreateDirectoryW(stage.c_str(), nullptr) || !writeFile(archive, zip)) {
-        message = "Écriture impossible dans le dossier de TermChat."; return false;
+    if (r.sha256.empty() || sha256(exe) != r.sha256 || exe.compare(0, 2, "MZ") != 0) {
+        message = "Empreinte SHA-256 absente ou incorrecte : mise à jour annulée."; return false;
     }
-    wchar_t sys[MAX_PATH];
-    GetSystemDirectoryW(sys, MAX_PATH);
-    std::wstring tar = std::wstring(sys) + L"\\tar.exe";
-    std::wstring cmd = L"tar.exe -xf \"" + archive + L"\" -C \"" + stage + L"\"";
-    STARTUPINFOW si = {}; si.cb = sizeof si;
-    PROCESS_INFORMATION pi = {};
-    DWORD exitCode = 1;
-    if (CreateProcessW(tar.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, stage.c_str(), &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, 300000);
-        GetExitCodeProcess(pi.hProcess, &exitCode);
-        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    std::wstring self = exePath(), fresh = self + L".new", old = self + L".old";
+    if (!writeFile(fresh, exe)) { message = "Écriture impossible dans le dossier de TermChat."; return false; }
+    stopService();
+    DeleteFileW(old.c_str());
+    bool ok = MoveFileW(self.c_str(), old.c_str()) != 0;
+    if (ok && !MoveFileW(fresh.c_str(), self.c_str())) {
+        MoveFileW(old.c_str(), self.c_str());
+        ok = false;
     }
-    DeleteFileW(archive.c_str());
-
-    std::vector<std::wstring> files = list(stage), done;
-    bool ok = exitCode == 0 && GetFileAttributesW((stage + L"\\mj.exe").c_str()) != INVALID_FILE_ATTRIBUTES;
-    if (ok) {
-        stopService();
-        for (auto & n : files) {
-            std::wstring dst = dir + L"\\" + n, old = dst + L".old";
-            DeleteFileW(old.c_str());
-            bool existed = GetFileAttributesW(dst.c_str()) != INVALID_FILE_ATTRIBUTES;
-            if (existed && !MoveFileW(dst.c_str(), old.c_str())) { ok = false; break; }
-            done.push_back(n);
-            if (!MoveFileW((stage + L"\\" + n).c_str(), dst.c_str())) { ok = false; break; }
-        }
-        if (!ok)
-            for (auto & n : done) {
-                std::wstring dst = dir + L"\\" + n, old = dst + L".old";
-                if (GetFileAttributesW(old.c_str()) != INVALID_FILE_ATTRIBUTES)
-                    MoveFileExW(old.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
-            }
-    }
-    for (auto & n : list(stage)) DeleteFileW((stage + L"\\" + n).c_str());
-    RemoveDirectoryW(stage.c_str());
+    if (!ok) DeleteFileW(fresh.c_str());
     message = ok ? "Version " + r.version + " installée." : "Installation échouée : l'ancienne version est conservée.";
     return ok;
 }
 
-inline void restart() {
-    std::wstring exe = exeDir() + L"\\TermChat.exe", cmd = L"\"" + exe + L"\"";
+// Relance la fenêtre depuis le même chemin (mémorisé avant le renommage).
+inline void restart(const std::wstring & exe) {
+    std::wstring cmd = L"\"" + exe + L"\" --gui";
     STARTUPINFOW si = {}; si.cb = sizeof si;
     PROCESS_INFORMATION pi = {};
-    if (CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+    if (CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     }
+}
+
+// ----------------------------------------------- installation de "mj" ----
+// Ajoute le dossier au PATH de l'utilisateur, sans toucher au PATH système.
+inline bool addToUserPath(const std::wstring & dir) {
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &key)) return false;
+    DWORD type = REG_EXPAND_SZ, size = 0;
+    std::wstring path;
+    LONG q = RegQueryValueExW(key, L"Path", nullptr, &type, nullptr, &size);
+    if (q == ERROR_SUCCESS && size) {
+        path.resize(size / sizeof(wchar_t));
+        q = RegQueryValueExW(key, L"Path", nullptr, &type, (BYTE *) &path[0], &size);
+        path.resize(wcslen(path.c_str()));
+    }
+    bool ok = q == ERROR_SUCCESS || q == ERROR_FILE_NOT_FOUND;    // ne jamais écraser un PATH illisible
+    if (q == ERROR_FILE_NOT_FOUND) type = REG_EXPAND_SZ;
+    if (ok) {
+        std::wstring all = L";" + path + L";", wanted = L";" + dir + L";";
+        for (auto & c : all) c = towlower(c);
+        for (auto & c : wanted) c = towlower(c);
+        if (all.find(wanted) == std::wstring::npos) {
+            if (!path.empty() && path.back() != L';') path += L';';
+            path += dir;
+            ok = !RegSetValueExW(key, L"Path", 0, type, (const BYTE *) path.c_str(), (DWORD) ((path.size() + 1) * sizeof(wchar_t)));
+            DWORD_PTR unused;
+            SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM) L"Environment", SMTO_ABORTIFHUNG, 3000, &unused);
+        }
+    }
+    RegCloseKey(key);
+    return ok;
+}
+
+inline bool installCommand(std::string & message) {
+    std::wstring dir = installDir(), target = dir + L"\\mj.exe", self = exePath();
+    CreateDirectoryW((dir.substr(0, dir.find_last_of(L'\\'))).c_str(), nullptr);
+    CreateDirectoryW(dir.c_str(), nullptr);
+    if (!samePath(self, target)) {
+        stopService();
+        std::wstring old = target + L".old";
+        DeleteFileW(old.c_str());
+        MoveFileW(target.c_str(), old.c_str());          // peut être en cours d'utilisation
+        if (!CopyFileW(self.c_str(), target.c_str(), FALSE)) {
+            MoveFileW(old.c_str(), target.c_str());
+            message = "Copie impossible vers " + narrow(dir); return false;
+        }
+        DeleteFileW(old.c_str());
+        // fichiers des versions 1.x, devenus inutiles
+        for (const wchar_t * pattern : {L"ggml*.dll", L"libllama*.dll", L"libstdc++-6.dll", L"libgcc_s_seh-1.dll",
+                                        L"libwinpthread-1.dll", L"TermChat.exe", L"install.cmd"}) {
+            WIN32_FIND_DATAW d;
+            HANDLE f = FindFirstFileW((dir + L"\\" + pattern).c_str(), &d);
+            if (f == INVALID_HANDLE_VALUE) continue;
+            do DeleteFileW((dir + L"\\" + d.cFileName).c_str()); while (FindNextFileW(f, &d));
+            FindClose(f);
+        }
+    }
+    if (!addToUserPath(dir)) { message = "mj copié, mais le PATH n'a pas pu être modifié : ajoutez " + narrow(dir); return false; }
+    message = "Commande mj installée. Ouvrez une NOUVELLE invite de commandes.";
+    return true;
 }
 
 }} // namespace tc::upd

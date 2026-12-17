@@ -1,5 +1,6 @@
-// TermChat.exe : réglage du modèle et test de conversation.
+// Partie "paramètres" : réglage du modèle, test, installation et mise à jour.
 #include "common.h"
+#include "gui.h"
 #include "update.h"
 
 #include <commctrl.h>
@@ -7,13 +8,14 @@
 #include <atomic>
 #include <cstdio>
 
-using namespace tc;
-
+namespace tc {
 namespace {
+
+std::wstring g_exe;      // chemin au démarrage : une mise à jour renomme le fichier en cours
 
 enum { ID_MODEL = 100, ID_BROWSE, ID_GPU, ID_CTX, ID_MAX, ID_TEMP, ID_KEEP, ID_SYSTEM, ID_SAVE, ID_UNLOAD,
        ID_LOG, ID_INPUT, ID_SEND, ID_STOP, ID_CLEAR, ID_STATUS,
-       ID_MEM, ID_FORGET, ID_TOKEN, ID_UPDATE, ID_AUTO };
+       ID_MEM, ID_FORGET, ID_TOKEN, ID_UPDATE, ID_AUTO, ID_INSTALL };
 const UINT WM_FRAME = WM_APP + 1, WM_FINISHED = WM_APP + 2, WM_UPDATE = WM_APP + 3;
 bool g_updating = false;
 
@@ -177,7 +179,7 @@ void updateDone(UpdateJob * j) {
         MessageBoxW(g_win, widen(j->message).c_str(), L"TermChat - mise à jour", MB_ICONWARNING);
     } else if (j->install) {
         MessageBoxW(g_win, L"Mise à jour installée. TermChat va redémarrer.", L"TermChat", MB_ICONINFORMATION);
-        upd::restart();
+        upd::restart(g_exe);
         DestroyWindow(g_win);
     } else if (!j->release.version.empty()) {
         std::wstring q = L"La version " + widen(j->release.version) + L" est disponible (installée : " + widen(VERSION) + L").\nL'installer maintenant ?";
@@ -185,6 +187,14 @@ void updateDone(UpdateJob * j) {
             startUpdate(true, j->release);
     }
     delete j;
+}
+
+void installMj() {
+    if (g_busy || g_updating || !save()) return;
+    std::string message;
+    bool ok = upd::installCommand(message);
+    status(message);
+    MessageBoxW(g_win, widen(message).c_str(), L"TermChat", ok ? MB_ICONINFORMATION : MB_ICONWARNING);
 }
 
 void layout() {
@@ -208,6 +218,7 @@ void layout() {
     place(ID_SAVE, m, y, S(120), row);
     place(ID_UNLOAD, m + S(128), y, S(160), row);
     place(ID_FORGET, m + S(296), y, S(160), row);
+    place(ID_INSTALL, m + S(464), y, S(220), row);
     y += row + gap;
     place(ID_AUTO, m, y, W - 2 * m, row);
     y += row + gap;
@@ -243,6 +254,7 @@ void create() {
     add(L"BUTTON", L"Enregistrer", B, ID_SAVE);
     add(L"BUTTON", L"Décharger le modèle", B, ID_UNLOAD);
     add(L"BUTTON", L"Effacer la mémoire", B, ID_FORGET);
+    add(L"BUTTON", L"Installer la commande mj", B, ID_INSTALL);
     add(L"BUTTON", L"Exécuter aussitôt les commandes sans risque (les autres restent à confirmer)", BS_AUTOCHECKBOX | WS_TABSTOP, ID_AUTO);
     SendMessageW(item(ID_AUTO), BM_SETCHECK, c.auto_run ? BST_CHECKED : BST_UNCHECKED, 0);
     add(L"STATIC", L"Jeton GitHub (lecture)", 0, 207);
@@ -281,6 +293,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 case ID_BROWSE: browse(); break;
                 case ID_SAVE: save(); break;
                 case ID_UNLOAD: unload(); break;
+                case ID_INSTALL: installMj(); break;
                 case ID_FORGET: saveMemory({}, 0); status("Mémoire de conversation effacée."); break;
                 case ID_UPDATE: checkUpdate(); break;
                 case ID_SEND: case IDOK: send(); break;
@@ -321,7 +334,9 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
+int runGui() {
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    g_exe = exePath();
     upd::cleanup();
     INITCOMMONCONTROLSEX icc = {sizeof icc, ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
@@ -342,10 +357,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     RegisterClassW(&wc);
     HWND w = CreateWindowExW(0, wc.lpszClassName, L"TermChat - réglage et test", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                              CW_USEDEFAULT, CW_USEDEFAULT, S(860), S(680), nullptr, nullptr, inst, nullptr);
-    ShowWindow(w, show);
+    ShowWindow(w, SW_SHOWNORMAL);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
         if (!IsDialogMessageW(w, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
     }
     return 0;
 }
+
+} // namespace tc

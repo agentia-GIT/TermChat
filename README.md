@@ -4,10 +4,12 @@ Assistant local pour l'invite de commandes Windows. Le programme charge lui-mêm
 avec llama.cpp intégré : ni Ollama, ni serveur web, ni passerelle.
 
 ## Installation
-1. Télécharger `TermChat-windows-x64.zip` (page *Releases*), décompresser, lancer `install.cmd`.
-2. Ouvrir une nouvelle invite de commandes, taper `mj --config`, choisir le fichier `.gguf`, tester.
+Un seul fichier : `TermChat.exe` (page *Releases*, seul ou dans le zip). Il a deux parties :
+- **les paramètres** : double-cliquer dessus, choisir le `.gguf`, tester, puis **Installer la commande mj** ;
+- **la console** : ouvrir une nouvelle invite de commandes et taper `mj`.
 
-Windows 10/11 x64. GPU via Vulkan (pilote NVIDIA, AMD ou Intel à jour), sinon processeur.
+L'installation copie le fichier en `%LOCALAPPDATA%\Programs\TermChat\mj.exe` et ajoute ce dossier au PATH utilisateur.
+Windows 10/11 x64, processeur avec AVX2. GPU via Vulkan si le pilote le fournit.
 
 ## Utilisation
 | Commande | Effet |

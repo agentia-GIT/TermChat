@@ -28,4 +28,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.v.outputs.tag }}
-        run: gh release create "$TAG" build/TermChat-windows-x64.zip --target "$GITHUB_SHA" --title "TermChat $TAG" --generate-notes
+        run: gh release create "$TAG" build/TermChat.exe build/TermChat-windows-x64.zip --target "$GITHUB_SHA" --title "TermChat $TAG" --generate-notes

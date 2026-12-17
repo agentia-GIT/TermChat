@@ -218,6 +218,21 @@ inline std::wstring pipeName() {
 }
 
 // --------------------------------------------------------------- client ----
+inline std::wstring exePath() {
+    wchar_t p[32768];
+    GetModuleFileNameW(nullptr, p, 32768);
+    return p;
+}
+// Emplacement de la commande "mj" une fois installée.
+inline std::wstring installDir() {
+    wchar_t base[32768];
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, 32768);
+    return (n ? std::wstring(base) : exeDir()) + L"\\Programs\\TermChat";
+}
+inline bool samePath(const std::wstring & a, const std::wstring & b) {
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
 // N'accepte que notre propre service (évite qu'un autre programme usurpe le tube).
 inline bool trustedServer(HANDLE pipe) {
     ULONG pid = 0;
@@ -227,8 +242,7 @@ inline bool trustedServer(HANDLE pipe) {
     wchar_t path[32768]; DWORD n = 32768;
     bool ok = QueryFullProcessImageNameW(p, 0, path, &n) != 0;
     CloseHandle(p);
-    std::wstring mine = exeDir() + L"\\mj.exe";
-    return ok && CompareStringOrdinal(path, -1, mine.c_str(), -1, TRUE) == CSTR_EQUAL;
+    return ok && (samePath(path, exePath()) || samePath(path, installDir() + L"\\mj.exe"));
 }
 
 inline HANDLE openPipe() {
@@ -237,7 +251,7 @@ inline HANDLE openPipe() {
 }
 
 inline bool startServer() {
-    std::wstring exe = exeDir() + L"\\mj.exe", cmd = L"\"" + exe + L"\" --serve", dir = exeDir();
+    std::wstring exe = exePath(), cmd = L"\"" + exe + L"\" --serve", dir = exeDir();
     STARTUPINFOW si = {}; si.cb = sizeof si;
     PROCESS_INFORMATION pi = {};
     if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE,
@@ -266,10 +280,10 @@ inline HANDLE connectServer(bool autostart, std::string & err) {
         }
         if (!autostart) { err = "service non démarré."; return INVALID_HANDLE_VALUE; }
         if (!started) {
-            if (!startServer()) { err = "impossible de lancer mj.exe."; return INVALID_HANDLE_VALUE; }
+            if (!startServer()) { err = "impossible de lancer le service."; return INVALID_HANDLE_VALUE; }
             started = true;
         }
-        if (GetTickCount64() > limit) { err = "le service ne répond pas (DLL manquante ?)."; return INVALID_HANDLE_VALUE; }
+        if (GetTickCount64() > limit) { err = "le service ne répond pas."; return INVALID_HANDLE_VALUE; }
         Sleep(100);
     }
 }
