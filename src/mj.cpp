@@ -2,7 +2,7 @@
 #include "command.h"
 #include "common.h"
 #include "engine.h"
-#include "tools.h"
+#include "intent.h"
 #include "gui.h"
 
 #include <shellapi.h>
@@ -208,7 +208,7 @@ int launchApp(const std::string & name, bool autoRun) {
 void searchInBrowser(const std::string & query, bool autoRun) {
     if (!autoRun && !confirm("Chercher \"" + query + "\" dans le navigateur ?")) return;
     print("> recherche : " + query + "\n");
-    openShell(widen("https://duckduckgo.com/?q=" + urlEncode(query)));
+    openShell(widen("https://duck.ai/?q=" + urlEncode(query)));
 }
 
 // Question de connaissance : extraits Wikipédia résumés par le modèle, sans aucune exécution.
@@ -232,17 +232,20 @@ bool useTool(const std::string & question, const std::string & answer, const Con
     std::string app = toolBlock(answer, "app"), web = toolBlock(answer, "web"), wiki = toolBlock(answer, "wiki");
     if (app.empty() && web.empty() && wiki.empty()) return false;
     if (fromPipe || !isConsole(STD_INPUT_HANDLE) || !isConsole(STD_OUTPUT_HANDLE)) { print(answer + "\n"); return true; }
-    if (!app.empty()) launchApp(app, c.auto_run != 0);
+    if (!app.empty()) {
+        const bool known = !findApps(app).empty();
+        launchApp(app, c.auto_run != 0 || c.no_guard != 0);
+        if (known) learn(question, "app", app);
+    }
     else if (!c.web) print("La recherche sur le web est désactivée dans les paramètres.\n");
-    else if (!web.empty()) searchInBrowser(web, c.auto_run != 0);
+    else if (!web.empty()) searchInBrowser(web, c.auto_run != 0 || c.no_guard != 0);
     else answerFromWiki(question, wiki);
     return true;
 }
 
 // Commandes sans risque : exécutées aussitôt. Les autres demandent une confirmation.
-int perform(const std::string & answer, bool autoRun, bool fromPipe, bool interactive) {
-    Command cmd = extractCommand(answer);
-    if (cmd.text.empty()) return 0;
+int execute(Command cmd, const Config & c, bool fromPipe, bool interactive, const std::string & question) {
+    const bool autoRun = c.auto_run != 0;
     if (fromPipe || !isConsole(STD_INPUT_HANDLE) || !isConsole(STD_OUTPUT_HANDLE)) {
         print(cmd.text + "\n");
         info("(commande non exécutée : entrée ou sortie redirigée)\n");
@@ -250,7 +253,9 @@ int perform(const std::string & answer, bool autoRun, bool fromPipe, bool intera
     }
     if (!cmd.powershell) cmd.text = withDriveSwitch(cmd.text);
     Risk level = risk(cmd);
-    if (level != Risk::Safe || !autoRun) {
+    bool shown = false;
+    if (!c.no_guard && (level != Risk::Safe || !autoRun)) {
+        shown = true;
         print("> " + cmd.text + "\n");
         print(level == Risk::Dangerous ? "ATTENTION : cette commande peut modifier le système ou des fichiers.\nTapez \"oui\" pour l'exécuter : "
                                        : "Exécuter ? [o/N] ");
@@ -260,15 +265,60 @@ int perform(const std::string & answer, bool autoRun, bool fromPipe, bool intera
         r = lower(r);
         if (level == Risk::Dangerous ? r != "oui" : (r != "o" && r != "oui")) { print("Annulé.\n"); return 0; }
     }
-    if (cmd.powershell) return runPowerShell(cmd.text);
+    if (c.no_guard) { print("> " + cmd.text + "\n"); shown = true; }
+    const bool keepIt = !question.empty() && level != Risk::Dangerous;    // jamais de commande destructrice en base
+    if (cmd.powershell) {
+        int code = runPowerShell(cmd.text);
+        if (!code && keepIt) learn(question, "ps", cmd.text);
+        return code;
+    }
     if (interactive && changeDirectory(cmd.text)) return 0;
     if (!interactive && changesShell(cmd.text)) {
         if (typeInParent(cmd.text)) return 0;
         info("Cette commande doit être tapée dans votre fenêtre (mj n'a été lancé depuis cmd) :\n" + cmd.text + "\n");
         return 0;
     }
-    if (level == Risk::Safe && autoRun) print("> " + cmd.text + "\n");
-    return runCommand(cmd.text);
+    if (!shown) print("> " + cmd.text + "\n");
+    int code = runCommand(cmd.text);
+    if (!code && keepIt) learn(question, "cmd", cmd.text);
+    return code;
+}
+
+int perform(const std::string & answer, const Config & c, bool fromPipe, bool interactive, const std::string & question) {
+    Command cmd = extractCommand(answer);
+    return cmd.text.empty() ? 0 : execute(cmd, c, fromPipe, interactive, fromPipe ? "" : question);
+}
+
+// Demandes comprises sans le modèle, puis demandes déjà réussies. Renvoie false sinon.
+bool handleLocally(const std::string & question, const Config & c, bool interactive) {
+    if (!isConsole(STD_INPUT_HANDLE) || !isConsole(STD_OUTPUT_HANDLE)) return false;
+    Intent in = parseIntent(question);
+    if (in.kind == Intent::Web && c.web) { searchInBrowser(narrow(in.target), true); return true; }
+    if (in.kind == Intent::Cd) {
+        std::wstring dir = resolveFolder(in.target);
+        if (!dir.empty()) {
+            std::string cmd = dir == L".." ? "cd .." : "cd /d \"" + narrow(dir) + "\"";
+            if (interactive) changeDirectory(cmd);
+            else if (!typeInParent(cmd)) print("Tapez dans votre fenêtre : " + cmd + "\n");
+            return true;
+        }
+    }
+    if (in.kind == Intent::Open) {
+        Target t = resolveOpen(in.target);
+        if (!t.path.empty()) {
+            print("> ouverture : " + narrow(t.label) + "\n");
+            if (!openShell(t.path)) print("Ouverture impossible.\n");
+            return true;
+        }
+        if (t.choices.size() > 1) { launchApp(narrow(in.target), true); return true; }
+    }
+    std::string type, value;
+    if (!recall(question, type, value)) return false;
+    info("(depuis la base ; \"mj --faux " + narrow(normalize(question)) + "\" pour l'oublier)\n");
+    if (type == "app") launchApp(value, true);
+    else if (type == "cmd" || type == "ps") execute({value, type == "ps"}, c, false, interactive, "");
+    else return false;
+    return true;
 }
 
 int control(char type) {
@@ -308,6 +358,8 @@ void help() {
         "  mj --oubli     effacer la mémoire de conversation\n"
         "  mj --status    état du modèle en mémoire\n"
         "  mj --stop      décharger le modèle\n"
+        "  mj --base      ouvrir la base des demandes apprises\n"
+        "  mj --faux      oublier la dernière demande apprise\n"
         "  mj --help      cette aide\n\n"
         "Mettez la phrase entre guillemets si elle contient  | & < > ^\n");
 }
@@ -333,6 +385,13 @@ int wmain() {
     if (args == "--help" || args == "-h" || args == "/?") { help(); return 0; }
     if (args == "--config") return openGui();
     if (args == "--stop") return control('X');
+    if (args == "--preload") { FreeConsole(); preloadModel(); return 0; }
+    if (args == "--base") return openShell(basePath()) ? 0 : 1;
+    if (args == "--faux" || args.compare(0, 7, "--faux ") == 0) {
+        std::string key = forget(args.size() > 7 ? args.substr(7) : "");
+        print(key.empty() ? "Rien à oublier.\n" : "Oublié : " + key + "\n");
+        return 0;
+    }
     if (args == "--status") return control('I');
     if (args == "--version") { print(std::string(VERSION) + "\n"); return 0; }
     if (args == "--oubli") { saveMemory({}, 0); print("Mémoire effacée.\n"); return 0; }
@@ -358,13 +417,14 @@ int wmain() {
     if (!args.empty() || !piped.empty()) {
         std::string q = args;
         if (!piped.empty()) q += "\n\nContenu fourni :\n" + piped;
+        if (piped.empty() && handleLocally(args, config, false)) return 0;
         history.push_back({"user", q});
         if (!chat(history, answer)) return 1;
         history.back().content = args;          // le texte redirigé n'est jamais mémorisé
         history.push_back({"assistant", answer});
         if (piped.empty()) saveMemory(history, keep);
         if (useTool(args, answer, config, !piped.empty())) return 0;
-        return perform(answer, config.auto_run != 0, !piped.empty(), false);
+        return perform(answer, config, !piped.empty(), false, args);
     }
     if (!isConsole(STD_INPUT_HANDLE)) { help(); return 0; }
 
@@ -376,12 +436,13 @@ int wmain() {
         if (!readLine(q) || q == "exit" || q == "quit") break;
         if (q == "cls") { system("cls"); history.clear(); saveMemory(history, 0); continue; }
         if (q.empty()) continue;
+        if (handleLocally(q, config, true)) continue;
         history.push_back({"user", q});
         if (!chat(history, answer)) { history.pop_back(); continue; }
         history.push_back({"assistant", answer});
         saveMemory(history, keep);
         if (useTool(q, answer, config, false)) continue;
-        int code = perform(answer, config.auto_run != 0, false, true);
+        int code = perform(answer, config, false, true, q);
         if (code) print("(code de retour " + std::to_string(code) + ")\n");
     }
     if (currentDir() != startDir) typeInParent("cd /d \"" + currentDir() + "\"");

@@ -15,7 +15,7 @@ std::wstring g_exe;      // chemin au démarrage : une mise à jour renomme le f
 
 enum { ID_MODEL = 100, ID_BROWSE, ID_GPU, ID_CTX, ID_MAX, ID_TEMP, ID_KEEP, ID_SYSTEM, ID_SAVE, ID_UNLOAD,
        ID_LOG, ID_INPUT, ID_SEND, ID_STOP, ID_CLEAR, ID_STATUS,
-       ID_MEM, ID_FORGET, ID_TOKEN, ID_UPDATE, ID_AUTO, ID_INSTALL, ID_WEB };
+       ID_MEM, ID_FORGET, ID_TOKEN, ID_UPDATE, ID_AUTO, ID_INSTALL, ID_WEB, ID_NOGUARD, ID_PRELOAD };
 const UINT WM_FRAME = WM_APP + 1, WM_FINISHED = WM_APP + 2, WM_UPDATE = WM_APP + 3;
 bool g_updating = false;
 
@@ -75,6 +75,8 @@ bool save() {
     if (!t.empty()) c.temperature = std::max(0.0f, std::min(2.0f, (float) _wtof(t.c_str())));
     c.auto_run = SendMessageW(item(ID_AUTO), BM_GETCHECK, 0, 0) == BST_CHECKED;
     c.web = SendMessageW(item(ID_WEB), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    c.no_guard = SendMessageW(item(ID_NOGUARD), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    c.preload = SendMessageW(item(ID_PRELOAD), BM_GETCHECK, 0, 0) == BST_CHECKED;
     c.system = narrow(getText(ID_SYSTEM));
     for (auto & ch : c.system) if (ch == '\r' || ch == '\n') ch = ' ';
     if (!saveConfig(c)) { status("Impossible d'enregistrer la configuration."); return false; }
@@ -190,11 +192,29 @@ void updateDone(UpdateJob * j) {
     delete j;
 }
 
+DWORD WINAPI preloadWorker(void *) { preloadModel(); return 0; }
+
+// Démarrage automatique (registre de l'utilisateur) et chargement immédiat du modèle.
+void applyLoading() {
+    Config c = loadConfig();
+    std::wstring exe = installDir() + L"\\mj.exe", run = L"\"" + exe + L"\" --preload";
+    HKEY k;
+    if (!RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &k)) {
+        if (c.preload && GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES)
+            RegSetValueExW(k, L"TermChat", 0, REG_SZ, (const BYTE *) run.c_str(), (DWORD) ((run.size() + 1) * sizeof(wchar_t)));
+        else
+            RegDeleteValueW(k, L"TermChat");
+        RegCloseKey(k);
+    }
+    if (!c.model.empty()) CloseHandle(CreateThread(nullptr, 0, preloadWorker, nullptr, 0, nullptr));
+}
+
 void installMj() {
     if (g_busy || g_updating || !save()) return;
     std::string message;
     bool ok = upd::installCommand(message);
     status(message);
+    if (ok) applyLoading();
     MessageBoxW(g_win, widen(message).c_str(), L"TermChat", ok ? MB_ICONINFORMATION : MB_ICONWARNING);
 }
 
@@ -220,10 +240,13 @@ void layout() {
     place(ID_UNLOAD, m + S(128), y, S(160), row);
     place(ID_FORGET, m + S(296), y, S(160), row);
     place(ID_INSTALL, m + S(464), y, S(220), row);
+    place(ID_NOGUARD, m + S(696), y, std::max(S(120), W - 2 * m - S(696)), row);
     y += row + gap;
     place(ID_AUTO, m, y, W - 2 * m, row);
     y += row;
     place(ID_WEB, m, y, W - 2 * m, row);
+    y += row;
+    place(ID_PRELOAD, m, y, W - 2 * m, row);
     y += row + gap;
     place(207, m, y + S(4), lab, row);
     place(ID_TOKEN, m + lab, y, W - 2 * m - lab - S(208), row);
@@ -246,7 +269,7 @@ void create() {
     add(L"EDIT", L"", E, ID_MODEL, WS_EX_CLIENTEDGE);
     add(L"BUTTON", L"Parcourir...", B, ID_BROWSE);
     const wchar_t * labels[6] = {L"Couches GPU (0=CPU)", L"Contexte (tokens)", L"Réponse max (tokens)",
-                                 L"Température", L"Modèle chargé (min)", L"Mémoire (échanges)"};
+                                 L"Température", L"Chargé (min, 0=toujours)", L"Mémoire (échanges)"};
     const int ids[6] = {ID_GPU, ID_CTX, ID_MAX, ID_TEMP, ID_KEEP, ID_MEM};
     for (int i = 0; i < 6; ++i) {
         add(L"STATIC", labels[i], 0, 210 + i);
@@ -258,10 +281,14 @@ void create() {
     add(L"BUTTON", L"Décharger le modèle", B, ID_UNLOAD);
     add(L"BUTTON", L"Effacer la mémoire", B, ID_FORGET);
     add(L"BUTTON", L"Installer la commande mj", B, ID_INSTALL);
+    add(L"BUTTON", L"Sans garde-fou", BS_AUTOCHECKBOX | WS_TABSTOP, ID_NOGUARD);
+    SendMessageW(item(ID_NOGUARD), BM_SETCHECK, c.no_guard ? BST_CHECKED : BST_UNCHECKED, 0);
     add(L"BUTTON", L"Exécuter aussitôt les commandes sans risque (les autres restent à confirmer)", BS_AUTOCHECKBOX | WS_TABSTOP, ID_AUTO);
     SendMessageW(item(ID_AUTO), BM_SETCHECK, c.auto_run ? BST_CHECKED : BST_UNCHECKED, 0);
-    add(L"BUTTON", L"Autoriser la recherche sur le web (Wikipédia et navigateur)", BS_AUTOCHECKBOX | WS_TABSTOP, ID_WEB);
+    add(L"BUTTON", L"Autoriser la recherche sur le web (duck.ai et Wikipédia)", BS_AUTOCHECKBOX | WS_TABSTOP, ID_WEB);
     SendMessageW(item(ID_WEB), BM_SETCHECK, c.web ? BST_CHECKED : BST_UNCHECKED, 0);
+    add(L"BUTTON", L"Précharger le modèle à l'ouverture de Windows (après installation)", BS_AUTOCHECKBOX | WS_TABSTOP, ID_PRELOAD);
+    SendMessageW(item(ID_PRELOAD), BM_SETCHECK, c.preload ? BST_CHECKED : BST_UNCHECKED, 0);
     add(L"STATIC", L"Jeton GitHub (lecture)", 0, 207);
     add(L"EDIT", L"", E | ES_PASSWORD, ID_TOKEN, WS_EX_CLIENTEDGE);
     SendMessageW(item(ID_TOKEN), 0x1501 /*EM_SETCUEBANNER*/, TRUE,
@@ -296,7 +323,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_COMMAND:
             switch (LOWORD(wp)) {
                 case ID_BROWSE: browse(); break;
-                case ID_SAVE: save(); break;
+                case ID_SAVE: if (save() && !g_busy) applyLoading(); break;
                 case ID_UNLOAD: unload(); break;
                 case ID_INSTALL: installMj(); break;
                 case ID_FORGET: saveMemory({}, 0); status("Mémoire de conversation effacée."); break;
@@ -361,7 +388,7 @@ int runGui() {
     wc.lpszClassName = L"TermChatWindow";
     RegisterClassW(&wc);
     HWND w = CreateWindowExW(0, wc.lpszClassName, L"TermChat - réglage et test", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                             CW_USEDEFAULT, CW_USEDEFAULT, S(860), S(680), nullptr, nullptr, inst, nullptr);
+                             CW_USEDEFAULT, CW_USEDEFAULT, S(880), S(700), nullptr, nullptr, inst, nullptr);
     ShowWindow(w, SW_SHOWNORMAL);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {

@@ -60,7 +60,9 @@ struct Config {
     int   ctx          = 4096;
     int   max_tokens   = 1024;
     float temperature  = 0.3f;
-    int   keep_minutes = 10;      // durée de maintien du modèle en mémoire
+    int   keep_minutes = 0;       // durée de maintien du modèle en mémoire (0 = toujours)
+    int   no_guard     = 1;       // exécute tout sans confirmation
+    int   preload      = 0;       // charge le modèle à l'ouverture de la session Windows
     int   memory       = 10;      // échanges mémorisés d'un appel à l'autre (0 = aucune mémoire)
     int   auto_run     = 1;       // exécute sans demander les commandes sans risque
     int   web          = 1;       // autorise Wikipédia et la recherche dans le navigateur
@@ -101,7 +103,9 @@ inline Config loadConfig() {
         else if (k == "ctx")          c.ctx = num(512, 262144, c.ctx);
         else if (k == "max_tokens")   c.max_tokens = num(16, 65536, c.max_tokens);
         else if (k == "temperature")  c.temperature = std::max(0.0f, std::min(2.0f, (float) atof(v.c_str())));
-        else if (k == "keep_minutes") c.keep_minutes = num(0, 1440, c.keep_minutes);
+        else if (k == "keep")         c.keep_minutes = num(0, 1440, c.keep_minutes);
+        else if (k == "no_guard")     c.no_guard = num(0, 1, c.no_guard);
+        else if (k == "preload")      c.preload = num(0, 1, c.preload);
         else if (k == "memory")       c.memory = num(0, 200, c.memory);
         else if (k == "auto_run")     c.auto_run = num(0, 1, c.auto_run);
         else if (k == "web")          c.web = num(0, 1, c.web);
@@ -113,7 +117,8 @@ inline Config loadConfig() {
 inline bool saveConfig(const Config & c) {
     std::string d = "model=" + c.model + "\r\ngpu_layers=" + std::to_string(c.gpu_layers) +
         "\r\nctx=" + std::to_string(c.ctx) + "\r\nmax_tokens=" + std::to_string(c.max_tokens) +
-        "\r\ntemperature=" + std::to_string(c.temperature) + "\r\nkeep_minutes=" + std::to_string(c.keep_minutes) +
+        "\r\ntemperature=" + std::to_string(c.temperature) + "\r\nkeep=" + std::to_string(c.keep_minutes) +
+        "\r\nno_guard=" + std::to_string(c.no_guard) + "\r\npreload=" + std::to_string(c.preload) +
         "\r\nmemory=" + std::to_string(c.memory) + "\r\nauto_run=" + std::to_string(c.auto_run) + "\r\nweb=" + std::to_string(c.web) + "\r\nsystem=" + c.system + "\r\n";
     HANDLE f = CreateFileW(configPath().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
@@ -125,7 +130,7 @@ inline bool saveConfig(const Config & c) {
 
 // ------------------------------------------------------------ protocole ----
 // Trame : [longueur u32][type u8][données]
-//   client -> serveur : 'Q' question, 'X' arrêt, 'I' état
+//   client -> serveur : 'Q' question, 'L' charger le modèle, 'X' arrêt, 'I' état
 //   serveur -> client : 'S' information, 'T' texte, 'K' en cours, 'E' erreur, 'D' terminé
 struct Message { std::string role, content; };
 
@@ -288,6 +293,17 @@ inline HANDLE connectServer(bool autostart, std::string & err) {
         if (GetTickCount64() > limit) { err = "le service ne répond pas."; return INVALID_HANDLE_VALUE; }
         Sleep(100);
     }
+}
+
+// Fait charger le modèle sans poser de question.
+inline void preloadModel() {
+    std::string err, s;
+    HANDLE h = connectServer(true, err);
+    if (h == INVALID_HANDLE_VALUE) return;
+    char t;
+    if (sendFrame(h, 'L'))
+        while (recvFrame(h, t, s) && t != 'D' && t != 'E') {}
+    CloseHandle(h);
 }
 
 // Envoie la conversation au modèle. onFrame renvoie false pour interrompre.

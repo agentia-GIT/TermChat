@@ -23,8 +23,16 @@ Windows 10/11 x64, processeur avec AVX2. GPU via Vulkan si le pilote le fournit.
 Mettre la phrase entre guillemets si elle contient `| & < > ^`.
 Les commandes s'exécutent dans un `cmd` enfant : `cd` ou `set` ne modifient pas la fenêtre courante.
 
+## Demandes instantanées et base
+`ouvre ...`, `va dans ...`, `remonte`, `recherche ...`, `météo ...` sont traitées sans le modèle.
+Les commandes réussies proposées par le modèle sont notées dans `termchat-base.json` (à côté de l'exécutable)
+et rejouées directement. `mj --base` l'ouvre, `mj --faux` oublie la dernière.
+
+**Sans garde-fou** (coché par défaut) : toute commande proposée est exécutée sans confirmation, y compris
+destructrice. Décocher pour retrouver les confirmations.
+
 ## Applications et web
-`mj ouvre <application>` cherche dans le menu Démarrer. `mj cherche sur internet ...` ouvre le navigateur.
+`mj ouvre <application>` cherche dans le menu Démarrer. `mj cherche sur internet ...` ouvre duck.ai.
 Une question factuelle peut être résumée depuis Wikipédia (sources affichées) ; ces textes ne déclenchent jamais de commande.
 Le programme ne pilote pas l'intérieur d'une application ni d'un site (clics, formulaires).
 

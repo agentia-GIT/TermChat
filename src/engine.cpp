@@ -55,7 +55,7 @@ struct Engine {
         if (GetFileAttributesW(widen(c.model).c_str()) == INVALID_FILE_ATTRIBUTES) {
             err = "modèle introuvable : " + c.model; return false;
         }
-        sendFrame(pipe, 'S', "Chargement du modèle...");
+        sendFrame(pipe, 'K');
         if (!tryLoad(c, c.gpu_layers)) {
             if (c.gpu_layers == 0 || !tryLoad(c, 0)) {
                 err = "échec du chargement (fichier GGUF invalide, architecture non gérée ou mémoire insuffisante).";
@@ -269,7 +269,7 @@ DWORD WINAPI watchdog(void *) {
     for (;;) {
         Sleep(1000);
         ULONGLONG limit = g_keep.load() * 60000ULL;
-        if (!g_busy.load() && GetTickCount64() - g_last.load() > std::max<ULONGLONG>(limit, 5000)) ExitProcess(0);
+        if (limit && !g_busy.load() && GetTickCount64() - g_last.load() > limit) ExitProcess(0);
     }
 }
 
@@ -321,6 +321,15 @@ int runServer() {
         char type; std::string data;
         if (recvFrame(pipe, type, data)) {
             if (type == 'X') { sendFrame(pipe, 'D'); quit = true; }
+            else if (type == 'L') {
+                Config c = loadConfig();
+                g_keep = c.keep_minutes;
+                std::string err;
+                try {
+                    if (engine.ensure(c, pipe, err)) sendFrame(pipe, 'D');
+                    else sendFrame(pipe, 'E', err);
+                } catch (const std::exception & ex) { sendFrame(pipe, 'E', ex.what()); }
+            }
             else if (type == 'I') {
                 Config c = loadConfig();
                 sendFrame(pipe, 'T', engine.model ? "Modèle en mémoire : " + c.model : "Service actif, aucun modèle chargé.");
@@ -337,7 +346,6 @@ int runServer() {
                 } catch (const std::exception & ex) {
                     sendFrame(pipe, 'E', std::string("erreur : ") + ex.what());
                 }
-                quit = c.keep_minutes == 0;
             }
             FlushFileBuffers(pipe);
         }
