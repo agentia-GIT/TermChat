@@ -1,6 +1,7 @@
 // mj : TermChat en ligne de commande.
 #include "command.h"
 #include "common.h"
+#include "devices.h"
 #include "engine.h"
 #include "intent.h"
 #include "gui.h"
@@ -14,6 +15,9 @@
 using namespace tc;
 
 namespace {
+
+int look(const std::string & question, const tc::Config & c);
+bool isLookRequest(const std::string & question, std::string & ask);
 
 bool isConsole(DWORD which) { DWORD m; return GetConsoleMode(GetStdHandle(which), &m) != 0; }
 
@@ -292,6 +296,8 @@ int perform(const std::string & answer, const Config & c, bool fromPipe, bool in
 // Demandes comprises sans le modèle, puis demandes déjà réussies. Renvoie false sinon.
 bool handleLocally(const std::string & question, const Config & c, bool interactive) {
     if (!isConsole(STD_INPUT_HANDLE) || !isConsole(STD_OUTPUT_HANDLE)) return false;
+    std::string lookQuestion;
+    if (c.webcam && isLookRequest(question, lookQuestion)) { look(lookQuestion, c); return true; }
     Intent in = parseIntent(question);
     if (in.kind == Intent::Web && c.web) { searchInBrowser(narrow(in.target), true); return true; }
     if (in.kind == Intent::Cd) {
@@ -319,6 +325,51 @@ bool handleLocally(const std::string & question, const Config & c, bool interact
     else if (type == "cmd" || type == "ps") execute({value, type == "ps"}, c, false, interactive, "");
     else return false;
     return true;
+}
+
+// Dictée : renvoie le texte compris, ou false (message déjà affiché).
+bool dictate(const Config & c, std::string & text) {
+    if (!c.voice) { print("Saisie vocale désactivée : cochez-la dans mj --config.\n"); return false; }
+    info("Parlez maintenant...\n");
+    std::string err;
+    if (!listen(text, err)) { print("TermChat : " + err + "\n"); return false; }
+    print("Vous : " + text + "\n");
+    return true;
+}
+
+// Photo avec la webcam, puis description par le modèle de vision.
+int look(const std::string & question, const Config & c) {
+    if (!c.webcam) { print("Webcam désactivée : cochez-la dans mj --config.\n"); return 1; }
+    info("Photo en cours...\n");
+    Photo p; std::string err;
+    if (!takePhoto(p, err)) { print("TermChat : " + err + "\n"); return 1; }
+    saveBmp(p, photoPath());
+    if (c.mmproj.empty()) {
+        print("Photo enregistrée : " + narrow(photoPath()) + "\nPour la faire décrire, indiquez un modèle de vision et son fichier mmproj dans mj --config.\n");
+        return 0;
+    }
+    bool failed = false;
+    askVision(question, p.w, p.h, p.rgb, [&](char t, const std::string & s) {
+        if (t == 'T') print(sanitize(s));
+        else if (t == 'S') info(s + "\n");
+        else if (t == 'E') { failed = true; info("\nTermChat : " + s + "\n"); }
+        return true;
+    });
+    print("\n");
+    return failed ? 1 : 0;
+}
+
+// "prends une photo", "regarde ...", "que vois-tu", "qu'est-ce que tu vois"
+bool isLookRequest(const std::string & question, std::string & ask) {
+    std::wstring s = normalize(question);
+    ask.clear();
+    for (const wchar_t * w : {L"prends une photo", L"prends-moi en photo", L"prend une photo", L"fais une photo", L"prends la webcam"})
+        if (s.compare(0, wcslen(w), w) == 0) return true;
+    for (const wchar_t * w : {L"que vois-tu", L"que vois tu", L"qu'est-ce que tu vois", L"qu'est ce que tu vois", L"qu'est-ce que tu vois",
+                              L"décris ce que tu vois", L"decris ce que tu vois", L"décris l'image", L"regarde la webcam", L"regarde par la webcam",
+                              L"regarde avec la webcam", L"regarde-moi", L"regarde moi", L"regarde ceci", L"regarde ça", L"regarde ca"})
+        if (s.compare(0, wcslen(w), w) == 0) { ask = question; return true; }
+    return false;
 }
 
 int control(char type) {
@@ -354,6 +405,8 @@ void help() {
         "  mj <question ou demande>   réponse du modèle, commande proposée si besoin\n"
         "  mj                         conversation (\"exit\" pour quitter)\n"
         "  type journal.txt | mj explique ces erreurs\n\n"
+        "  mj --voix      dicter la demande au micro (option à cocher dans mj --config)\n"
+        "  mj --photo [q] photo avec la webcam, décrite par un modèle de vision\n"
         "  mj --config    réglages, test et mises à jour\n"
         "  mj --oubli     effacer la mémoire de conversation\n"
         "  mj --status    état du modèle en mémoire\n"
@@ -411,6 +464,8 @@ int wmain() {
     }
 
     const Config config = loadConfig();
+    if (args == "--voix" || args == "-v") { if (!dictate(config, args)) return 1; }
+    if (args == "--photo" || args.compare(0, 8, "--photo ") == 0) return look(args.size() > 8 ? args.substr(8) : "", config);
     const int keep = config.memory;
     std::vector<Message> history = keep > 0 ? loadMemory() : std::vector<Message>();
     std::string answer;
@@ -434,6 +489,8 @@ int wmain() {
         print("\nmj> ");
         std::string q;
         if (!readLine(q) || q == "exit" || q == "quit") break;
+        if (q == "/voix") { if (!dictate(config, q)) continue; }
+        if (q == "/photo" || q.compare(0, 7, "/photo ") == 0) { look(q.size() > 7 ? q.substr(7) : "", config); continue; }
         if (q == "cls") { system("cls"); history.clear(); saveMemory(history, 0); continue; }
         if (q.empty()) continue;
         if (handleLocally(q, config, true)) continue;
