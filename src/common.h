@@ -240,7 +240,19 @@ inline bool samePath(const std::wstring & a, const std::wstring & b) {
     return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
 
-// N'accepte que notre propre service (évite qu'un autre programme usurpe le tube).
+// N'accepte que notre propre service : même utilisateur, et programme TermChat/mj
+// (le service peut avoir été lancé depuis un autre dossier, p. ex. la fenêtre de réglages).
+inline bool sameUserSid(HANDLE process) {
+    HANDLE t1 = nullptr, t2 = nullptr;
+    char b1[256], b2[256]; DWORD l = 0;
+    bool ok = false;
+    if (OpenProcessToken(process, TOKEN_QUERY, &t1) && OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t2) &&
+        GetTokenInformation(t1, TokenUser, b1, sizeof b1, &l) && GetTokenInformation(t2, TokenUser, b2, sizeof b2, &l))
+        ok = EqualSid(((TOKEN_USER *) b1)->User.Sid, ((TOKEN_USER *) b2)->User.Sid) != 0;
+    if (t1) CloseHandle(t1);
+    if (t2) CloseHandle(t2);
+    return ok;
+}
 inline bool trustedServer(HANDLE pipe) {
     ULONG pid = 0;
     if (!GetNamedPipeServerProcessId(pipe, &pid)) return false;
@@ -248,8 +260,16 @@ inline bool trustedServer(HANDLE pipe) {
     if (!p) return false;
     wchar_t path[32768]; DWORD n = 32768;
     bool ok = QueryFullProcessImageNameW(p, 0, path, &n) != 0;
+    bool user = ok && sameUserSid(p);
     CloseHandle(p);
-    return ok && (samePath(path, exePath()) || samePath(path, installDir() + L"\\mj.exe"));
+    if (!ok) return false;
+    std::wstring f = path;
+    size_t k = f.find_last_of(L"\\/");
+    std::wstring name = k == std::wstring::npos ? f : f.substr(k + 1);
+    bool ours = samePath(f, exePath()) || samePath(f, installDir() + L"\\mj.exe") ||
+                CompareStringOrdinal(name.c_str(), -1, L"mj.exe", -1, TRUE) == CSTR_EQUAL ||
+                CompareStringOrdinal(name.c_str(), -1, L"TermChat.exe", -1, TRUE) == CSTR_EQUAL;
+    return ours && user;
 }
 
 inline HANDLE openPipe() {
@@ -276,7 +296,7 @@ inline HANDLE connectServer(bool autostart, std::string & err) {
         if (h != INVALID_HANDLE_VALUE) {
             if (trustedServer(h)) return h;
             CloseHandle(h);
-            err = "le tube TermChat est détenu par un autre programme.";
+            err = "le tube TermChat est détenu par un autre programme (fermez-le dans le gestionnaire des tâches).";
             return INVALID_HANDLE_VALUE;
         }
         DWORD e = GetLastError();
