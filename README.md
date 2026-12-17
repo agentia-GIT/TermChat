@@ -23,6 +23,11 @@ Windows 10/11 x64, processeur avec AVX2. GPU via Vulkan si le pilote le fournit.
 Mettre la phrase entre guillemets si elle contient `| & < > ^`.
 Les commandes s'exécutent dans un `cmd` enfant : `cd` ou `set` ne modifient pas la fenêtre courante.
 
+## Applications et web
+`mj ouvre <application>` cherche dans le menu Démarrer. `mj cherche sur internet ...` ouvre le navigateur.
+Une question factuelle peut être résumée depuis Wikipédia (sources affichées) ; ces textes ne déclenchent jamais de commande.
+Le programme ne pilote pas l'intérieur d'une application ni d'un site (clics, formulaires).
+
 ## Exécution
 Les commandes sans risque (navigation, consultation, applications courantes) s'exécutent aussitôt.
 Les autres demandent `o`, les commandes sensibles `oui`. La case *Exécuter aussitôt* désactive l'automatisme.

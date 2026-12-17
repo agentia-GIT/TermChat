@@ -40,7 +40,7 @@ inline bool hasToken() { return GetFileAttributesW(dataPath(L"jeton.bin").c_str(
 // GET HTTPS. Les redirections sont suivies à la main : le jeton n'est envoyé qu'à api.github.com.
 inline int httpGet(std::wstring host, std::wstring path, const std::string & token, const wchar_t * accept,
                    std::string & body, size_t max) {
-    HINTERNET s = WinHttpOpen(L"TermChat", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+    HINTERNET s = WinHttpOpen(L"TermChat (https://github.com/agentia-GIT/TermChat)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
     if (!s) return 0;
     int status = 0;
     for (int hop = 0; hop < 5; ++hop) {

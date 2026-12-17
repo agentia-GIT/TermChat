@@ -2,6 +2,7 @@
 #include "command.h"
 #include "common.h"
 #include "engine.h"
+#include "tools.h"
 #include "gui.h"
 
 #include <shellapi.h>
@@ -67,7 +68,8 @@ bool chat(std::vector<Message> & history, std::string & answer) {
         else if (t == 'E') { failed = true; info("\nTermChat : " + s + "\n"); }
         return true;
     });
-    if (!answer.empty() && extractCommand(answer).text.empty()) print(answer + "\n");
+    if (!answer.empty() && extractCommand(answer).text.empty() && toolBlock(answer, "app").empty() &&
+        toolBlock(answer, "web").empty() && toolBlock(answer, "wiki").empty()) print(answer + "\n");
     return ok && !failed;
 }
 
@@ -174,6 +176,67 @@ int runCommand(const std::string & cmd) {
     }
     if (!script.empty()) DeleteFileW(script.c_str());
     return (int) code;
+}
+
+bool confirm(const std::string & question) {
+    print(question + " [o/N] ");
+    FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE));
+    std::string r;
+    return readLine(r) && (lower(r) == "o" || lower(r) == "oui");
+}
+
+int launchApp(const std::string & name, bool autoRun) {
+    std::vector<App> apps = findApps(name);
+    if (apps.empty()) { print("Application introuvable dans le menu Démarrer : " + name + "\n"); return 0; }
+    size_t pick = 0;
+    if (apps.size() > 1) {
+        for (size_t i = 0; i < apps.size() && i < 9; ++i) print("  " + std::to_string(i + 1) + ". " + narrow(apps[i].name) + "\n");
+        print("Laquelle ouvrir ? (numéro, Entrée pour annuler) ");
+        std::string r;
+        if (!readLine(r)) return 0;
+        int n = atoi(r.c_str());
+        if (n < 1 || n > (int) std::min<size_t>(apps.size(), 9)) return 0;
+        pick = n - 1;
+    } else if (!autoRun && !confirm("Ouvrir " + narrow(apps[0].name) + " ?")) {
+        return 0;
+    }
+    print("> " + narrow(apps[pick].name) + "\n");
+    if (!openShell(apps[pick].path)) print("Ouverture impossible.\n");
+    return 0;
+}
+
+void searchInBrowser(const std::string & query, bool autoRun) {
+    if (!autoRun && !confirm("Chercher \"" + query + "\" dans le navigateur ?")) return;
+    print("> recherche : " + query + "\n");
+    openShell(widen("https://duckduckgo.com/?q=" + urlEncode(query)));
+}
+
+// Question de connaissance : extraits Wikipédia résumés par le modèle, sans aucune exécution.
+void answerFromWiki(const std::string & question, const std::string & subject) {
+    std::string extracts, sources, text;
+    info("Recherche Wikipédia : " + subject + "...\n");
+    if (!wikiExtracts(subject, extracts, sources)) {
+        print("Rien trouvé sur Wikipédia. Essayez : mj cherche sur internet " + subject + "\n");
+        return;
+    }
+    ask("RESUME", {{"user", "Question : " + question + "\n\nExtraits :\n" + extracts}}, [&](char t, const std::string & s) {
+        if (t == 'T') text += sanitize(s);
+        else if (t == 'E') info("TermChat : " + s + "\n");
+        return true;
+    });
+    print(text + "\nSources :\n" + sources);
+}
+
+// Applications et web. Renvoie true si la réponse demandait l'un de ces outils.
+bool useTool(const std::string & question, const std::string & answer, const Config & c, bool fromPipe) {
+    std::string app = toolBlock(answer, "app"), web = toolBlock(answer, "web"), wiki = toolBlock(answer, "wiki");
+    if (app.empty() && web.empty() && wiki.empty()) return false;
+    if (fromPipe || !isConsole(STD_INPUT_HANDLE) || !isConsole(STD_OUTPUT_HANDLE)) { print(answer + "\n"); return true; }
+    if (!app.empty()) launchApp(app, c.auto_run != 0);
+    else if (!c.web) print("La recherche sur le web est désactivée dans les paramètres.\n");
+    else if (!web.empty()) searchInBrowser(web, c.auto_run != 0);
+    else answerFromWiki(question, wiki);
+    return true;
 }
 
 // Commandes sans risque : exécutées aussitôt. Les autres demandent une confirmation.
@@ -300,6 +363,7 @@ int wmain() {
         history.back().content = args;          // le texte redirigé n'est jamais mémorisé
         history.push_back({"assistant", answer});
         if (piped.empty()) saveMemory(history, keep);
+        if (useTool(args, answer, config, !piped.empty())) return 0;
         return perform(answer, config.auto_run != 0, !piped.empty(), false);
     }
     if (!isConsole(STD_INPUT_HANDLE)) { help(); return 0; }
@@ -316,6 +380,7 @@ int wmain() {
         if (!chat(history, answer)) { history.pop_back(); continue; }
         history.push_back({"assistant", answer});
         saveMemory(history, keep);
+        if (useTool(q, answer, config, false)) continue;
         int code = perform(answer, config.auto_run != 0, false, true);
         if (code) print("(code de retour " + std::to_string(code) + ")\n");
     }

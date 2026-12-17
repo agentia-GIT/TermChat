@@ -15,7 +15,7 @@ std::wstring g_exe;      // chemin au démarrage : une mise à jour renomme le f
 
 enum { ID_MODEL = 100, ID_BROWSE, ID_GPU, ID_CTX, ID_MAX, ID_TEMP, ID_KEEP, ID_SYSTEM, ID_SAVE, ID_UNLOAD,
        ID_LOG, ID_INPUT, ID_SEND, ID_STOP, ID_CLEAR, ID_STATUS,
-       ID_MEM, ID_FORGET, ID_TOKEN, ID_UPDATE, ID_AUTO, ID_INSTALL };
+       ID_MEM, ID_FORGET, ID_TOKEN, ID_UPDATE, ID_AUTO, ID_INSTALL, ID_WEB };
 const UINT WM_FRAME = WM_APP + 1, WM_FINISHED = WM_APP + 2, WM_UPDATE = WM_APP + 3;
 bool g_updating = false;
 
@@ -74,6 +74,7 @@ bool save() {
     std::replace(t.begin(), t.end(), L',', L'.');
     if (!t.empty()) c.temperature = std::max(0.0f, std::min(2.0f, (float) _wtof(t.c_str())));
     c.auto_run = SendMessageW(item(ID_AUTO), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    c.web = SendMessageW(item(ID_WEB), BM_GETCHECK, 0, 0) == BST_CHECKED;
     c.system = narrow(getText(ID_SYSTEM));
     for (auto & ch : c.system) if (ch == '\r' || ch == '\n') ch = ' ';
     if (!saveConfig(c)) { status("Impossible d'enregistrer la configuration."); return false; }
@@ -221,6 +222,8 @@ void layout() {
     place(ID_INSTALL, m + S(464), y, S(220), row);
     y += row + gap;
     place(ID_AUTO, m, y, W - 2 * m, row);
+    y += row;
+    place(ID_WEB, m, y, W - 2 * m, row);
     y += row + gap;
     place(207, m, y + S(4), lab, row);
     place(ID_TOKEN, m + lab, y, W - 2 * m - lab - S(208), row);
@@ -257,6 +260,8 @@ void create() {
     add(L"BUTTON", L"Installer la commande mj", B, ID_INSTALL);
     add(L"BUTTON", L"Exécuter aussitôt les commandes sans risque (les autres restent à confirmer)", BS_AUTOCHECKBOX | WS_TABSTOP, ID_AUTO);
     SendMessageW(item(ID_AUTO), BM_SETCHECK, c.auto_run ? BST_CHECKED : BST_UNCHECKED, 0);
+    add(L"BUTTON", L"Autoriser la recherche sur le web (Wikipédia et navigateur)", BS_AUTOCHECKBOX | WS_TABSTOP, ID_WEB);
+    SendMessageW(item(ID_WEB), BM_SETCHECK, c.web ? BST_CHECKED : BST_UNCHECKED, 0);
     add(L"STATIC", L"Jeton GitHub (lecture)", 0, 207);
     add(L"EDIT", L"", E | ES_PASSWORD, ID_TOKEN, WS_EX_CLIENTEDGE);
     SendMessageW(item(ID_TOKEN), 0x1501 /*EM_SETCUEBANNER*/, TRUE,
