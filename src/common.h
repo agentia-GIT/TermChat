@@ -62,6 +62,7 @@ struct Config {
     float temperature  = 0.3f;
     int   keep_minutes = 10;      // durée de maintien du modèle en mémoire
     int   memory       = 10;      // échanges mémorisés d'un appel à l'autre (0 = aucune mémoire)
+    int   auto_run     = 1;       // exécute sans demander les commandes sans risque
     std::string system;           // consignes supplémentaires
 };
 
@@ -101,6 +102,7 @@ inline Config loadConfig() {
         else if (k == "temperature")  c.temperature = std::max(0.0f, std::min(2.0f, (float) atof(v.c_str())));
         else if (k == "keep_minutes") c.keep_minutes = num(0, 1440, c.keep_minutes);
         else if (k == "memory")       c.memory = num(0, 200, c.memory);
+        else if (k == "auto_run")     c.auto_run = num(0, 1, c.auto_run);
         else if (k == "system")       c.system = v;
     }
     return c;
@@ -110,7 +112,7 @@ inline bool saveConfig(const Config & c) {
     std::string d = "model=" + c.model + "\r\ngpu_layers=" + std::to_string(c.gpu_layers) +
         "\r\nctx=" + std::to_string(c.ctx) + "\r\nmax_tokens=" + std::to_string(c.max_tokens) +
         "\r\ntemperature=" + std::to_string(c.temperature) + "\r\nkeep_minutes=" + std::to_string(c.keep_minutes) +
-        "\r\nmemory=" + std::to_string(c.memory) + "\r\nsystem=" + c.system + "\r\n";
+        "\r\nmemory=" + std::to_string(c.memory) + "\r\nauto_run=" + std::to_string(c.auto_run) + "\r\nsystem=" + c.system + "\r\n";
     HANDLE f = CreateFileW(configPath().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
     DWORD w = 0;

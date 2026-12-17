@@ -74,22 +74,35 @@ struct Engine {
     }
 };
 
-std::string systemPrompt(const Config & c, const std::string & cwd) {
+// "context" : dossier courant en première ligne, puis les dossiers de l'utilisateur.
+std::string systemPrompt(const Config & c, const std::string & context) {
     char date[32] = "";
     time_t now = time(nullptr);
     strftime(date, sizeof date, "%Y-%m-%d", localtime(&now));
     std::string s =
-        "Tu es TermChat, un assistant dans l'invite de commandes Windows (cmd.exe).\n"
-        "Réponds dans la langue de l'utilisateur, de façon courte, sans mise en forme Markdown superflue.\n"
-        "Si l'utilisateur demande une action ou une information qui nécessite d'exécuter quelque chose sur "
-        "l'ordinateur, écris une phrase d'explication puis UN SEUL bloc ```cmd contenant les commandes "
-        "Windows valides pour cmd.exe (pour PowerShell : powershell -NoProfile -Command \"...\"). "
-        "Le programme demandera confirmation avant d'exécuter : ne prétends jamais avoir déjà exécuté "
-        "une commande et n'invente pas son résultat.\n"
-        "Pour une simple question, réponds sans bloc de commande.\n"
-        "Dossier courant : " + cwd + "\nDate : " + date + "\n";
+        "Tu es TermChat, l'exécuteur de commandes de l'invite Windows (cmd.exe).\n"
+        "Règle 1 : si l'utilisateur demande une action, ou une information que seul cet ordinateur connaît, "
+        "réponds UNIQUEMENT par un bloc ```cmd contenant la commande. Aucune phrase avant ni après, "
+        "aucune explication, jamais de PowerShell si cmd suffit.\n"
+        "Règle 2 : pour une question de connaissance, réponds brièvement en texte, sans bloc de code.\n"
+        "Le programme exécute lui-même la commande : n'invente pas son résultat.\n"
+        "Date : " + std::string(date) + "\nDossier courant et dossiers de l'utilisateur :\n" + context + "\n";
     if (!c.system.empty()) s += c.system + "\n";
     return s;
+}
+
+// Exemples donnés au modèle : indispensables aux petits modèles.
+const char * const EXAMPLES[][2] = {
+    {"va dans le dossier documents", "```cmd\ncd /d \"%USERPROFILE%\\Documents\"\n```"},
+    {"quelle est mon adresse IP", "```cmd\nipconfig\n```"},
+    {"ouvre le bloc-notes", "```cmd\nstart notepad\n```"},
+    {"liste les fichiers texte d'ici", "```cmd\ndir *.txt\n```"},
+};
+
+// Vrai dès que la réponse contient un bloc de code complet : inutile de générer la suite.
+bool blockComplete(const std::string & s) {
+    size_t a = s.find("```");
+    return a != std::string::npos && s.find("\n```", a + 3) != std::string::npos;
 }
 
 // Les jetons spéciaux ne sont reconnus que dans le texte du gabarit, jamais dans la saisie de l'utilisateur.
@@ -138,6 +151,10 @@ void generate(Engine & e, const Config & c, const std::string & cwd, std::vector
         common_chat_templates_inputs in;
         common_chat_msg sys; sys.role = "system"; sys.content = systemPrompt(c, cwd);
         in.messages.push_back(sys);
+        for (auto & ex : EXAMPLES) {
+            common_chat_msg u, r; u.role = "user"; u.content = ex[0]; r.role = "assistant"; r.content = ex[1];
+            in.messages.push_back(u); in.messages.push_back(r);
+        }
         for (auto & m : history) {
             common_chat_msg x; x.role = m.role; x.content = m.content;
             in.messages.push_back(x);
@@ -225,6 +242,7 @@ void generate(Engine & e, const Config & c, const std::string & cwd, std::vector
             size_t at = stop.empty() ? std::string::npos : raw.find(stop);
             if (at != std::string::npos) { raw.resize(at); stopped = true; }
         }
+        if (blockComplete(raw)) stopped = true;
         if (!flush(false) || !alive(pipe)) return;         // client parti : on arrête
         if (!stopped) {
             if (llama_decode(e.ctx, llama_batch_get_one(&tok, 1)) != 0) break;

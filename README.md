@@ -12,7 +12,7 @@ Windows 10/11 x64. GPU via Vulkan (pilote NVIDIA, AMD ou Intel à jour), sinon p
 ## Utilisation
 | Commande | Effet |
 |---|---|
-| `mj quel est mon adresse IP` | réponse, commande proposée et exécutée après confirmation |
+| `mj quel est mon adresse IP` | commande exécutée, ou réponse à la question |
 | `mj` | conversation |
 | `type log.txt \| mj explique` | analyse d'un texte (aucune commande exécutée) |
 | `mj --config` | réglages, test, mises à jour |
@@ -20,6 +20,11 @@ Windows 10/11 x64. GPU via Vulkan (pilote NVIDIA, AMD ou Intel à jour), sinon p
 
 Mettre la phrase entre guillemets si elle contient `| & < > ^`.
 Les commandes s'exécutent dans un `cmd` enfant : `cd` ou `set` ne modifient pas la fenêtre courante.
+
+## Exécution
+Les commandes sans risque (navigation, consultation, applications courantes) s'exécutent aussitôt.
+Les autres demandent `o`, les commandes sensibles `oui`. La case *Exécuter aussitôt* désactive l'automatisme.
+Depuis `cmd`, un `cd` est saisi dans la fenêtre pour qu'il reste actif.
 
 ## Mémoire
 - **Modèle chargé (min)** : le modèle reste en RAM/VRAM, les questions suivantes partent sans rechargement.

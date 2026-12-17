@@ -1,8 +1,11 @@
 // mj : TermChat en ligne de commande.
+#include "command.h"
 #include "common.h"
 #include "engine.h"
 
 #include <shellapi.h>
+#include <shlobj.h>
+#include <tlhelp32.h>
 #include <cstdio>
 #include <cwctype>
 
@@ -39,45 +42,98 @@ std::string currentDir() {
     return narrow(std::wstring(p, n));
 }
 
-// Envoie la conversation, affiche la réponse au fil de l'eau et la renvoie.
+// Dossier courant et dossiers réels de l'utilisateur (Documents peut être redirigé vers OneDrive).
+std::string userContext() {
+    std::string s = "courant : " + currentDir();
+    const std::pair<const char *, const KNOWNFOLDERID *> folders[] = {{"Profil", &FOLDERID_Profile},
+        {"Documents", &FOLDERID_Documents}, {"Bureau", &FOLDERID_Desktop}, {"Téléchargements", &FOLDERID_Downloads},
+        {"Images", &FOLDERID_Pictures}};
+    for (auto & f : folders) {
+        PWSTR p = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(*f.second, 0, nullptr, &p))) s += std::string("\n") + f.first + " : " + narrow(p);
+        CoTaskMemFree(p);
+    }
+    return s;
+}
+
+// Envoie la conversation. La réponse n'est affichée que s'il ne s'agit pas d'une commande.
 bool chat(std::vector<Message> & history, std::string & answer) {
     answer.clear();
     bool failed = false;
-    bool ok = ask(currentDir(), history, [&](char t, const std::string & s) {
-        if (t == 'T') { std::string c = sanitize(s); answer += c; print(c); }
+    bool ok = ask(userContext(), history, [&](char t, const std::string & s) {
+        if (t == 'T') answer += sanitize(s);
         else if (t == 'S') info(s + "\n");
         else if (t == 'E') { failed = true; info("\nTermChat : " + s + "\n"); }
         return true;
     });
-    if (!answer.empty()) print("\n");
+    if (!answer.empty() && extractCommand(answer).text.empty()) print(answer + "\n");
     return ok && !failed;
 }
 
-// Contenu du dernier bloc ```cmd / ```bat de la réponse.
-std::string extractCommand(const std::string & text) {
-    std::string cmd;
-    size_t pos = 0;
-    while ((pos = text.find("```", pos)) != std::string::npos) {
-        size_t eol = text.find('\n', pos);
-        if (eol == std::string::npos) break;
-        size_t end = text.find("```", eol + 1);
-        if (end == std::string::npos) break;     // bloc incomplet : jamais exécuté
-        std::string lang = trim(text.substr(pos + 3, eol - pos - 3));
-        for (auto & ch : lang) ch = (char) tolower((unsigned char) ch);
-        if (lang == "cmd" || lang == "bat" || lang == "batch") cmd = trim(text.substr(eol + 1, end - eol - 1));
-        pos = end + 3;
-    }
-    return cmd;
+bool parentIsCmd() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W e = {}; e.dwSize = sizeof e;
+    DWORD me = GetCurrentProcessId(), parent = 0;
+    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e))
+        if (e.th32ProcessID == me) { parent = e.th32ParentProcessID; break; }
+    bool found = false;
+    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e))
+        if (e.th32ProcessID == parent) { found = _wcsicmp(e.szExeFile, L"cmd.exe") == 0; break; }
+    CloseHandle(snap);
+    return found;
 }
 
-bool looksDangerous(std::string c) {
-    for (auto & ch : c) ch = (char) tolower((unsigned char) ch);
-    static const char * words[] = {"del ", "del/", "erase ", "rmdir", "rd ", "rd/", "format", "diskpart", "shutdown",
-        "reg ", "remove-item", "bcdedit", "cipher", "takeown", "icacls", "net user", "net localgroup", "taskkill",
-        "powershell", "curl ", "bitsadmin", "certutil", "vssadmin", "wmic", "schtasks", "sc ", "move ", "robocopy", ">"};
-    for (auto w : words)
-        if (c.find(w) != std::string::npos) return true;
-    return false;
+// Tape la commande dans la fenêtre : le cmd appelant l'exécute dès que mj se termine.
+bool typeInParent(const std::string & cmd) {
+    if (!isConsole(STD_INPUT_HANDLE) || !parentIsCmd()) return false;
+    std::wstring w = widen(cmd) + L"\r";
+    std::vector<INPUT_RECORD> keys;
+    for (wchar_t ch : w) {
+        INPUT_RECORD r = {};
+        r.EventType = KEY_EVENT;
+        r.Event.KeyEvent.bKeyDown = TRUE;
+        r.Event.KeyEvent.wRepeatCount = 1;
+        r.Event.KeyEvent.wVirtualKeyCode = ch == L'\r' ? VK_RETURN : 0;
+        r.Event.KeyEvent.uChar.UnicodeChar = ch;
+        keys.push_back(r);
+        r.Event.KeyEvent.bKeyDown = FALSE;
+        keys.push_back(r);
+    }
+    DWORD n = 0;
+    return WriteConsoleInputW(GetStdHandle(STD_INPUT_HANDLE), keys.data(), (DWORD) keys.size(), &n) && n == keys.size();
+}
+
+// En conversation, "cd" s'applique à mj lui-même (puis à la fenêtre en quittant).
+bool changeDirectory(const std::string & cmd) {
+    std::string s = lower(cmd), target;
+    if (s.compare(0, 6, "cd /d ") == 0) target = cmd.substr(6);
+    else if (s.compare(0, 3, "cd ") == 0 || s.compare(0, 3, "cd.") == 0 || s.compare(0, 3, "cd\\") == 0) target = cmd.substr(2);
+    else if (s.size() == 2 && s[1] == ':') target = cmd + "\\";
+    else return false;
+    target.erase(std::remove(target.begin(), target.end(), '"'), target.end());
+    wchar_t out[32768];
+    DWORD n = ExpandEnvironmentStringsW(widen(trim(target)).c_str(), out, 32768);
+    if (!n || n > 32768 || !SetCurrentDirectoryW(out)) print("Dossier introuvable : " + trim(target) + "\n");
+    else print(currentDir() + "\n");
+    return true;
+}
+
+int runCommand(const std::string & cmd);
+
+int runPowerShell(const std::string & script) {
+    std::wstring w = widen(script);
+    static const char * t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const unsigned char * p = (const unsigned char *) w.data();
+    size_t n = w.size() * sizeof(wchar_t);
+    std::string b64;
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned v = p[i] << 16 | (i + 1 < n ? p[i + 1] << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
+        b64 += t[v >> 18]; b64 += t[v >> 12 & 63];
+        b64 += i + 1 < n ? t[v >> 6 & 63] : '=';
+        b64 += i + 2 < n ? t[v & 63] : '=';
+    }
+    return runCommand("powershell -NoProfile -EncodedCommand " + b64);
 }
 
 int runCommand(const std::string & cmd) {
@@ -119,24 +175,36 @@ int runCommand(const std::string & cmd) {
     return (int) code;
 }
 
-// Rien n'est exécuté sans accord explicite saisi au clavier.
-int offerCommand(const std::string & answer) {
-    std::string cmd = extractCommand(answer);
-    if (cmd.empty()) return 0;
-    if (!isConsole(STD_INPUT_HANDLE) || !isConsole(STD_OUTPUT_HANDLE)) {
+// Commandes sans risque : exécutées aussitôt. Les autres demandent une confirmation.
+int perform(const std::string & answer, bool autoRun, bool fromPipe, bool interactive) {
+    Command cmd = extractCommand(answer);
+    if (cmd.text.empty()) return 0;
+    if (fromPipe || !isConsole(STD_INPUT_HANDLE) || !isConsole(STD_OUTPUT_HANDLE)) {
+        print(cmd.text + "\n");
         info("(commande non exécutée : entrée ou sortie redirigée)\n");
         return 0;
     }
-    bool danger = looksDangerous(cmd);
-    print("\n--- Commande proposée ---\n" + cmd + "\n-------------------------\n");
-    print(danger ? "ATTENTION : cette commande peut modifier le système ou des fichiers.\nTapez \"oui\" pour l'exécuter : "
-                 : "Exécuter ? [o/N] ");
-    FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE));    // ignore les frappes anticipées
-    std::string r;
-    if (!readLine(r)) return 0;
-    for (auto & ch : r) ch = (char) tolower((unsigned char) ch);
-    if (danger ? r != "oui" : (r != "o" && r != "oui")) { print("Annulé.\n"); return 0; }
-    return runCommand(cmd);
+    if (!cmd.powershell) cmd.text = withDriveSwitch(cmd.text);
+    Risk level = risk(cmd);
+    if (level != Risk::Safe || !autoRun) {
+        print("> " + cmd.text + "\n");
+        print(level == Risk::Dangerous ? "ATTENTION : cette commande peut modifier le système ou des fichiers.\nTapez \"oui\" pour l'exécuter : "
+                                       : "Exécuter ? [o/N] ");
+        FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE));    // ignore les frappes anticipées
+        std::string r;
+        if (!readLine(r)) return 0;
+        r = lower(r);
+        if (level == Risk::Dangerous ? r != "oui" : (r != "o" && r != "oui")) { print("Annulé.\n"); return 0; }
+    }
+    if (cmd.powershell) return runPowerShell(cmd.text);
+    if (interactive && changeDirectory(cmd.text)) return 0;
+    if (!interactive && changesShell(cmd.text)) {
+        if (typeInParent(cmd.text)) return 0;
+        info("Cette commande doit être tapée dans votre fenêtre (mj n'a été lancé depuis cmd) :\n" + cmd.text + "\n");
+        return 0;
+    }
+    if (level == Risk::Safe && autoRun) print("> " + cmd.text + "\n");
+    return runCommand(cmd.text);
 }
 
 int control(char type) {
@@ -206,7 +274,8 @@ int wmain() {
         }
     }
 
-    const int keep = loadConfig().memory;
+    const Config config = loadConfig();
+    const int keep = config.memory;
     std::vector<Message> history = keep > 0 ? loadMemory() : std::vector<Message>();
     std::string answer;
     if (!args.empty() || !piped.empty()) {
@@ -214,12 +283,14 @@ int wmain() {
         if (!piped.empty()) q += "\n\nContenu fourni :\n" + piped;
         history.push_back({"user", q});
         if (!chat(history, answer)) return 1;
+        history.back().content = args;          // le texte redirigé n'est jamais mémorisé
         history.push_back({"assistant", answer});
-        saveMemory(history, keep);
-        return offerCommand(answer);
+        if (piped.empty()) saveMemory(history, keep);
+        return perform(answer, config.auto_run != 0, !piped.empty(), false);
     }
     if (!isConsole(STD_INPUT_HANDLE)) { help(); return 0; }
 
+    const std::string startDir = currentDir();
     print("TermChat - conversation (\"exit\" pour quitter, \"cls\" pour tout oublier)\n");
     for (;;) {
         print("\nmj> ");
@@ -231,10 +302,9 @@ int wmain() {
         if (!chat(history, answer)) { history.pop_back(); continue; }
         history.push_back({"assistant", answer});
         saveMemory(history, keep);
-        if (!extractCommand(answer).empty()) {
-            int code = offerCommand(answer);
-            if (code) print("(code de retour " + std::to_string(code) + ")\n");
-        }
+        int code = perform(answer, config.auto_run != 0, false, true);
+        if (code) print("(code de retour " + std::to_string(code) + ")\n");
     }
+    if (currentDir() != startDir) typeInParent("cd /d \"" + currentDir() + "\"");
     return 0;
 }

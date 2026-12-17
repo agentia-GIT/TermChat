@@ -49,7 +49,7 @@ $CXX "${FLAGS[@]}" -c "$ROOT/src/engine.cpp" -o "$OUT/obj/engine.o"
 $CXX "${FLAGS[@]}" -c "$ROOT/src/mj.cpp" -o "$OUT/obj/mj.o"
 $CXX -municode -mconsole "$OUT/obj/mj.o" "$OUT/obj/engine.o" "$OUT/obj/app.o" -o "$OUT/mj.exe" \
   $(find "$B" -name 'libllama-common.dll.a' -o -name 'libllama.dll.a' | sort) \
-  $(find "$B" -name 'libggml.dll.a' -o -name 'libggml-base.dll.a') -lshell32 -ladvapi32 -s
+  $(find "$B" -name 'libggml.dll.a' -o -name 'libggml-base.dll.a') -lshell32 -ladvapi32 -lole32 -luuid -s
 $CXX "${FLAGS[@]}" -municode -mwindows -static "$ROOT/src/gui.cpp" "$OUT/obj/app.o" -o "$OUT/TermChat.exe" \
   -lcomctl32 -lcomdlg32 -lgdi32 -ladvapi32 -lshell32 -lwinhttp -lcrypt32 -lbcrypt -s
 
