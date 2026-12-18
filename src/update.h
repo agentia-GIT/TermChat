@@ -202,11 +202,18 @@ inline bool addToUserPath(const std::wstring & dir) {
     return ok;
 }
 
+// Deux fichiers de même taille et même date : la copie installée est déjà à jour.
+inline bool sameFileStamp(const std::wstring & a, const std::wstring & b) {
+    WIN32_FILE_ATTRIBUTE_DATA x, y;
+    if (!GetFileAttributesExW(a.c_str(), GetFileExInfoStandard, &x) || !GetFileAttributesExW(b.c_str(), GetFileExInfoStandard, &y)) return false;
+    return x.nFileSizeLow == y.nFileSizeLow && x.nFileSizeHigh == y.nFileSizeHigh && CompareFileTime(&x.ftLastWriteTime, &y.ftLastWriteTime) == 0;
+}
+
 inline bool installCommand(std::string & message) {
     std::wstring dir = installDir(), target = dir + L"\\mj.exe", self = exePath();
     CreateDirectoryW((dir.substr(0, dir.find_last_of(L'\\'))).c_str(), nullptr);
     CreateDirectoryW(dir.c_str(), nullptr);
-    if (!samePath(self, target)) {
+    if (!samePath(self, target) && !sameFileStamp(self, target)) {
         stopService();
         std::wstring old = target + L".old";
         DeleteFileW(old.c_str());

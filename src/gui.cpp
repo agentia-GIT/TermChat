@@ -18,8 +18,8 @@ std::wstring g_exe;      // chemin au démarrage : une mise à jour renomme le f
 
 enum { ID_MODEL = 100, ID_BROWSE, ID_GPU, ID_CTX, ID_MAX, ID_TEMP, ID_KEEP, ID_SYSTEM, ID_SAVE, ID_UNLOAD,
        ID_LOG, ID_INPUT, ID_SEND, ID_STOP, ID_CLEAR,
-       ID_MEM, ID_FORGET, ID_TOKEN, ID_UPDATE, ID_AUTO, ID_INSTALL, ID_WEB, ID_NOGUARD, ID_PRELOAD,
-       ID_VOICE, ID_WEBCAM, ID_MMPROJ, ID_MMBROWSE, ID_MIC, ID_PHOTO, ID_SVC, ID_KILL };
+       ID_MEM, ID_FORGET, ID_TOKEN, ID_UPDATE, ID_AUTO, ID_GO, ID_WEB, ID_NOGUARD, ID_PRELOAD,
+       ID_VOICE, ID_MIC, ID_SVC, ID_KILL, ID_OPTIMIZE };
 const UINT WM_FRAME = WM_APP + 1, WM_FINISHED = WM_APP + 2, WM_UPDATE = WM_APP + 3, WM_VOICE = WM_APP + 4,
            WM_SERVICE = WM_APP + 5;
 bool g_updating = false;
@@ -27,7 +27,8 @@ bool g_updating = false;
 HWND g_win;
 int g_dpi = 96;
 std::atomic<bool> g_cancel{false};
-bool g_busy = false, g_listening = false, g_visionTurn = false, g_svcOn = false;
+bool g_busy = false, g_listening = false, g_svcOn = false;
+HWND g_tip = nullptr;
 std::vector<Message> g_history;
 std::string g_answer;
 std::wstring g_status;
@@ -99,19 +100,14 @@ void text(HDC dc, const std::wstring & s, RECT r, COLORREF c, HFONT f, UINT flag
     SelectObject(dc, of);
 }
 
-struct Label { RECT r; std::wstring s; int kind; };    // 0 = petit libellé, 1 = titre de carte
+struct Label { RECT r; std::wstring s; int kind; };    // 0 = petit libellé, 1 = titre de carte, 2 = texte explicatif sur plusieurs lignes
 std::vector<Label> g_labels;
 std::vector<RECT> g_cards, g_fields;
 RECT g_titleR, g_subR, g_pillR, g_statusR;
 std::map<int, bool> g_on;                              // interrupteurs
 
-bool isToggle(int id) { return id == ID_AUTO || id == ID_WEB || id == ID_NOGUARD || id == ID_PRELOAD || id == ID_VOICE || id == ID_WEBCAM; }
-bool onCard(int id) {
-    switch (id) {
-        case ID_SAVE: case ID_UNLOAD: case ID_FORGET: case ID_INSTALL: case ID_UPDATE: case ID_SVC: case ID_KILL: return false;
-        default: return true;
-    }
-}
+bool isToggle(int id) { return id == ID_AUTO || id == ID_WEB || id == ID_NOGUARD || id == ID_PRELOAD || id == ID_VOICE; }
+bool onCard(int id) { return id != ID_SVC && id != ID_KILL; }
 bool isOn(int id) { return g_on[id]; }
 void setOn(int id, bool v) { g_on[id] = v; if (item(id)) InvalidateRect(item(id), nullptr, TRUE); }
 
@@ -218,7 +214,6 @@ std::string unquote(std::string s) {
 bool save() {
     Config c;
     c.model = unquote(narrow(getText(ID_MODEL)));
-    c.mmproj = unquote(narrow(getText(ID_MMPROJ)));
     auto num = [](int id, int lo, int hi, int def) {
         std::wstring t = getText(id);
         if (t.empty()) return def;
@@ -237,7 +232,6 @@ bool save() {
     c.no_guard = isOn(ID_NOGUARD);
     c.preload = isOn(ID_PRELOAD);
     c.voice = isOn(ID_VOICE);
-    c.webcam = isOn(ID_WEBCAM);
     c.system = narrow(getText(ID_SYSTEM));
     for (auto & ch : c.system) if (ch == '\r' || ch == '\n') ch = ' ';
     if (!saveConfig(c)) { status("Impossible d'enregistrer la configuration."); return false; }
@@ -264,11 +258,8 @@ void refreshButtons() {
     EnableWindow(item(ID_CLEAR), !g_busy);
     EnableWindow(item(ID_STOP), g_busy);
     EnableWindow(item(ID_MIC), idle && isOn(ID_VOICE));
-    EnableWindow(item(ID_PHOTO), idle && isOn(ID_WEBCAM));
-    EnableWindow(item(ID_MMPROJ), isOn(ID_WEBCAM));
-    EnableWindow(item(ID_MMBROWSE), isOn(ID_WEBCAM));
     SetWindowTextW(item(ID_SVC), g_svcOn ? L"Arrêter le service" : L"Démarrer le service");
-    for (int id : {ID_SEND, ID_CLEAR, ID_STOP, ID_MIC, ID_PHOTO, ID_MMBROWSE, ID_SVC}) InvalidateRect(item(id), nullptr, TRUE);
+    for (int id : {ID_SEND, ID_CLEAR, ID_STOP, ID_MIC, ID_SVC}) InvalidateRect(item(id), nullptr, TRUE);
 }
 
 void busy(bool b) { g_busy = b; refreshButtons(); }
@@ -291,34 +282,6 @@ DWORD WINAPI worker(void * p) {
     return 0;
 }
 
-struct PhotoJob { std::string question; };
-
-DWORD WINAPI photoWorker(void * p) {
-    PhotoJob * job = (PhotoJob *) p;
-    auto post = [](char t, const std::string & s) { PostMessageW(g_win, WM_FRAME, 0, (LPARAM) new Frame{t, s}); };
-    Config c = loadConfig();
-    Photo photo; std::string err;
-    bool ok = false;
-    if (!takePhoto(photo, err)) {
-        post('E', err);
-    } else {
-        saveBmp(photo, photoPath());
-        if (c.mmproj.empty()) {
-            post('T', "Photo enregistrée : " + narrow(photoPath()) + "\nIndiquez un modèle de vision et son fichier mmproj pour la faire décrire.");
-            ok = true;
-        } else {
-            ok = askVision(job->question, photo.w, photo.h, photo.rgb, [&](char t, const std::string & s) {
-                if (g_cancel) return false;
-                if (t != 'K') post(t, s);
-                return true;
-            });
-        }
-    }
-    delete job;
-    PostMessageW(g_win, WM_FINISHED, ok, 0);
-    return 0;
-}
-
 DWORD WINAPI micWorker(void *) {
     std::string t, err;
     bool ok = listen(t, err);
@@ -335,23 +298,9 @@ void send() {
     g_history.push_back({"user", q});
     g_answer.clear();
     g_cancel = false;
-    g_visionTurn = false;
     busy(true);
     status("Génération en cours...");
     CloseHandle(CreateThread(nullptr, 0, worker, new Job{g_history}, 0, nullptr));
-}
-
-void takeAndDescribe() {
-    if (g_busy || g_updating || g_listening || !save()) return;
-    std::string q = trim(narrow(getText(ID_INPUT)));
-    setText(ID_INPUT, "");
-    append("Vous : [photo webcam] " + q + "\nTermChat : ");
-    g_answer.clear();
-    g_cancel = false;
-    g_visionTurn = true;
-    busy(true);
-    status("Photo en cours...");
-    CloseHandle(CreateThread(nullptr, 0, photoWorker, new PhotoJob{q}, 0, nullptr));
 }
 
 void dictate() {
@@ -467,23 +416,14 @@ void applyLoading() {
     if (!c.model.empty()) CloseHandle(CreateThread(nullptr, 0, preloadWorker, nullptr, 0, nullptr));
 }
 
-void installMj() {
-    if (g_busy || g_updating || !save()) return;
-    std::string message;
-    bool ok = upd::installCommand(message);
-    status(message);
-    if (ok) applyLoading();
-    MessageBoxW(g_win, widen(message).c_str(), L"TermChat", ok ? MB_ICONINFORMATION : MB_ICONWARNING);
-}
-
 // -------------------------------------------------------------- disposition ----
 void layout() {
     RECT cr; GetClientRect(g_win, &cr);
     const int W = cr.right, H = cr.bottom, m = S(20), pad = S(16), gap = S(10), FH = S(34), LH = S(18);
     g_cards.clear(); g_fields.clear(); g_labels.clear();
 
-    auto label = [&](int x, int y, int w, const wchar_t * s, int kind = 0) {
-        g_labels.push_back({{x, y, x + w, y + (kind ? S(22) : LH)}, s, kind});
+    auto label = [&](int x, int y, int w, const wchar_t * s, int kind = 0, int h = 0) {
+        g_labels.push_back({{x, y, x + w, y + (h ? h : kind == 1 ? S(22) : LH)}, s, kind});
     };
     auto field = [&](int id, int x, int y, int w) {
         g_fields.push_back({x, y, x + w, y + FH});
@@ -492,19 +432,23 @@ void layout() {
 
     int y = m;
     g_titleR = {m, y, m + S(320), y + S(30)};
-    g_subR = {m, y + S(30), m + S(520), y + S(50)};
+    g_subR = {m, y + S(30), m + S(640), y + S(50)};
     const int bh = S(36), killW = S(190), svcW = S(176), pillW = S(150);
     place(ID_KILL, W - m - killW, y + S(6), killW, bh);
     place(ID_SVC, W - m - killW - S(8) - svcW, y + S(6), svcW, bh);
     g_pillR = {W - m - killW - S(8) - svcW - S(10) - pillW, y + S(6), W - m - killW - S(8) - svcW - S(10), y + S(6) + bh};
     y += S(62);
 
-    const int x0 = m + pad, iw = W - 2 * m - 2 * pad;
+    const int colGap = S(12), leftW = (W - 2 * m - colGap) * 56 / 100, rightW = W - 2 * m - colGap - leftW, rx = m + leftW + colGap;
+    const int topY = y;
 
-    // --- Modèle
-    int top = y, cy = y + pad;
-    label(x0, cy, S(300), L"Modèle", 1);
+    // ---------- colonne de gauche : Modèle
+    int x0 = m + pad, iw = leftW - 2 * pad, top = y, cy = y + pad;
+    label(x0, cy, S(200), L"Modèle", 1);
+    place(ID_OPTIMIZE, m + leftW - pad - S(130), cy - S(4), S(130), S(30));
     cy += S(28);
+    label(x0, cy, iw, L"Choisissez le modèle d'IA, puis « Optimiser » règle le reste selon votre ordinateur.", 2);
+    cy += LH + S(6);
     label(x0, cy, S(300), L"Fichier du modèle (.gguf)");
     field(ID_MODEL, x0, cy + LH, iw - S(120));
     place(ID_BROWSE, x0 + iw - S(110), cy + LH, S(110), FH);
@@ -512,93 +456,222 @@ void layout() {
     const wchar_t * labels[6] = {L"Couches GPU (0 = CPU)", L"Contexte (tokens)", L"Réponse max (tokens)",
                                  L"Température", L"Chargé (min, 0 = toujours)", L"Mémoire (échanges)"};
     const int ids[6] = {ID_GPU, ID_CTX, ID_MAX, ID_TEMP, ID_KEEP, ID_MEM};
-    const int col = (iw - 5 * gap) / 6;
+    const int col3 = (iw - 2 * gap) / 3;
     for (int i = 0; i < 6; ++i) {
-        int x = x0 + i * (col + gap);
-        label(x, cy, col, labels[i]);
-        field(ids[i], x, cy + LH, col);
+        int x = x0 + (i % 3) * (col3 + gap), yy = cy + (i / 3) * (LH + FH + gap);
+        label(x, yy, col3, labels[i]);
+        field(ids[i], x, yy + LH, col3);
     }
-    cy += LH + FH + gap;
+    cy += 2 * (LH + FH + gap);
     label(x0, cy, S(300), L"Consignes supplémentaires (facultatif)");
     field(ID_SYSTEM, x0, cy + LH, iw);
     cy += LH + FH + pad;
-    g_cards.push_back({m, top, W - m, cy});
+    g_cards.push_back({m, top, m + leftW, cy});
     y = cy + S(12);
 
-    // --- Options
+    // ---------- colonne de gauche : Options
     top = y; cy = y + pad;
-    label(x0, cy, S(300), L"Options", 1);
+    label(x0, cy, S(200), L"Options", 1);
     cy += S(28);
-    const int colW = iw / 2, rowH = S(32);
-    const int left[3] = {ID_AUTO, ID_WEB, ID_PRELOAD}, right[3] = {ID_NOGUARD, ID_VOICE, ID_WEBCAM};
-    for (int i = 0; i < 3; ++i) {
-        place(left[i], x0, cy + i * rowH, colW - gap, rowH);
-        place(right[i], x0 + colW, cy + i * rowH, colW, rowH);
+    label(x0, cy, iw, L"Cochez ce que mj a le droit de faire sans vous redemander.", 2);
+    cy += LH + S(6);
+    const int optIds[5] = {ID_AUTO, ID_NOGUARD, ID_WEB, ID_PRELOAD, ID_VOICE};
+    for (int i = 0; i < 5; ++i) place(optIds[i], x0, cy + i * S(30), iw, S(30));
+    cy += 5 * S(30) + pad;
+    g_cards.push_back({m, top, m + leftW, cy});
+    const int leftBottom = cy;
+
+    // ---------- colonne de droite : Gestion du modèle
+    x0 = rx + pad; iw = rightW - 2 * pad;
+    y = topY; top = y; cy = y + pad;
+    label(x0, cy, S(300), L"Gestion du modèle", 1);
+    cy += S(30);
+    struct Row { int id; const wchar_t * text; };
+    const Row rows[3] = {
+        {ID_SAVE, L"Sauvegarde tous les réglages de cette fenêtre. À faire après chaque modification pour qu'ils soient pris en compte."},
+        {ID_UNLOAD, L"Retire le modèle de la mémoire de l'ordinateur pour la libérer. Il se recharge tout seul à la prochaine demande."},
+        {ID_FORGET, L"Oublie les échanges précédents que mj garde en tête. Utile après un changement de modèle ou si les réponses dérapent."}};
+    const int btnW = S(160);
+    for (const Row & r : rows) {
+        place(r.id, x0, cy, btnW, FH);
+        label(x0 + btnW + gap, cy - S(2), iw - btnW - gap, r.text, 2, S(52));
+        cy += S(56);
     }
-    cy += 3 * rowH + gap;
-    label(x0, cy, S(500), L"Modèle de vision pour la webcam (fichier mmproj .gguf)");
-    field(ID_MMPROJ, x0, cy + LH, iw - S(120));
-    place(ID_MMBROWSE, x0 + iw - S(110), cy + LH, S(110), FH);
-    cy += LH + FH + pad;
-    g_cards.push_back({m, top, W - m, cy});
+    cy += pad - S(4);
+    g_cards.push_back({rx, top, W - m, cy});
     y = cy + S(12);
 
-    // --- Actions
-    int ax = m;
-    place(ID_SAVE, ax, y, S(120), FH); ax += S(130);
-    place(ID_UNLOAD, ax, y, S(160), FH); ax += S(170);
-    place(ID_FORGET, ax, y, S(150), FH); ax += S(160);
-    place(ID_INSTALL, ax, y, S(200), FH);
-    const int upW = S(170), tokW = S(130);
-    place(ID_UPDATE, W - m - upW, y, upW, FH);
-    field(ID_TOKEN, W - m - upW - S(8) - tokW, y, tokW);
-    y += FH + S(12);
+    // ---------- colonne de droite : Console
+    top = y; cy = y + pad;
+    label(x0, cy, S(300), L"Console : votre assistant", 1);
+    cy += S(28);
+    label(x0, cy, iw, L"Dans la console, tapez mj suivi d'une phrase : TermChat la comprend et exécute l'action, sans explication. "
+                      L"Exemples : mj ouvre word, mj va dans mes documents, mj quelle est mon adresse IP. "
+                      L"Le bouton installe la commande mj si besoin, puis ouvre la console.", 2, S(78));
+    cy += S(82);
+    place(ID_GO, x0, cy, S(160), FH);
+    cy += FH + pad;
+    g_cards.push_back({rx, top, W - m, cy});
+    y = cy + S(12);
 
-    // --- Conversation
+    // ---------- colonne de droite : Mises à jour
+    top = y; cy = y + pad;
+    label(x0, cy, S(300), L"Mises à jour", 1);
+    cy += S(28);
+    label(x0, cy, iw, L"Cherche sur GitHub une nouvelle version de TermChat et l'installe. Le jeton GitHub (lecture seule du dépôt privé) se saisit une seule fois.", 2, S(40));
+    cy += S(44);
+    const int upW = S(180);
+    field(ID_TOKEN, x0, cy, iw - upW - gap);
+    place(ID_UPDATE, x0 + iw - upW, cy, upW, FH);
+    cy += FH + pad;
+    g_cards.push_back({rx, top, W - m, cy});
+    const int rightBottom = cy;
+
+    // ---------- conversation de test
+    y = std::max(leftBottom, rightBottom) + S(12);
+    x0 = m + pad; iw = W - 2 * m - 2 * pad;
     g_statusR = {m, H - S(30), W - m, H - S(8)};
     top = y;
     const int bottom = H - S(36);
     cy = y + pad;
+    label(x0, cy, S(200), L"Test de conversation", 1);
+    label(x0 + S(210), cy + S(3), iw - S(210), L"Pour vérifier que le modèle répond. Les commandes proposées ne sont pas exécutées ici : utilisez la console mj.", 2, LH);
+    cy += S(28);
     const int inputY = bottom - pad - FH;
     const int logTop = cy, logBottom = inputY - gap;
-    g_fields.push_back({x0, logTop, x0 + iw, std::max(logTop + S(60), logBottom)});
-    place(ID_LOG, x0 + S(10), logTop + S(8), iw - S(20), std::max(S(44), logBottom - logTop - S(16)));
-    const int bw[5] = {S(100), S(94), S(100), S(88), S(84)};
-    const int ids2[5] = {ID_MIC, ID_PHOTO, ID_SEND, ID_STOP, ID_CLEAR};
+    g_fields.push_back({x0, logTop, x0 + iw, std::max(logTop + S(40), logBottom)});
+    place(ID_LOG, x0 + S(10), logTop + S(8), iw - S(20), std::max(S(24), logBottom - logTop - S(16)));
+    const int bw[4] = {S(100), S(100), S(88), S(84)};
+    const int ids2[4] = {ID_MIC, ID_SEND, ID_STOP, ID_CLEAR};
     int total = 0;
     for (int w : bw) total += w + gap;
     field(ID_INPUT, x0, inputY, iw - total);
     int bx = x0 + iw - total + gap;
-    for (int i = 0; i < 5; ++i) { place(ids2[i], bx, inputY, bw[i], FH); bx += bw[i] + gap; }
+    for (int i = 0; i < 4; ++i) { place(ids2[i], bx, inputY, bw[i], FH); bx += bw[i] + gap; }
     g_cards.push_back({m, top, W - m, bottom});
     InvalidateRect(g_win, nullptr, TRUE);
+}
+
+void addTip(int id, const wchar_t * text) {
+    if (!g_tip || !item(id)) return;
+    TOOLINFOW ti = {};
+    ti.cbSize = sizeof ti;
+    ti.uFlags = TTF_IDISHWND;
+    ti.hwnd = g_win;
+    ti.uId = (UINT_PTR) item(id);
+    ti.lpszText = (LPWSTR) text;
+    SendMessageW(g_tip, TTM_ADDTOOLW, 0, (LPARAM) &ti);
+}
+
+void makeTips() {
+    g_tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                            0, 0, 0, 0, g_win, nullptr, GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(g_tip, TTM_SETMAXTIPWIDTH, 0, S(380));
+    SendMessageW(g_tip, TTM_SETDELAYTIME, TTDT_INITIAL, 350);
+    SendMessageW(g_tip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 20000);
+    struct Tip { int id; const wchar_t * text; };
+    const Tip tips[] = {
+        {ID_MODEL, L"Fichier du modèle d'intelligence artificielle (.gguf) qui comprend vos phrases. Choisissez un modèle « Instruct » : les autres comprennent mal les demandes."},
+        {ID_BROWSE, L"Ouvre l'explorateur pour choisir le fichier .gguf sur votre disque."},
+        {ID_OPTIMIZE, L"Analyse votre ordinateur (processeur, mémoire, carte graphique) et le modèle choisi, puis règle automatiquement les couches GPU, le contexte et la longueur des réponses. Rien n'est sauvegardé tant que vous ne cliquez pas sur Enregistrer."},
+        {ID_GPU, L"Nombre de couches du modèle calculées par la carte graphique. 99 = tout sur la carte (le plus rapide), 0 = processeur seul. Si le modèle est trop gros pour la carte, baissez cette valeur."},
+        {ID_CTX, L"Taille de la mémoire de travail du modèle, en tokens (un token vaut environ trois quarts de mot). Plus c'est grand, plus il retient de texte, mais plus il consomme de mémoire."},
+        {ID_MAX, L"Longueur maximale d'une réponse, en tokens. Une commande est courte : 512 à 1024 suffisent."},
+        {ID_TEMP, L"Créativité du modèle. 0 = réponses stables et précises (conseillé pour exécuter des commandes), 1 = réponses plus variées."},
+        {ID_KEEP, L"Minutes pendant lesquelles le modèle reste en mémoire sans être utilisé. 0 = toujours chargé : les réponses sont immédiates, mais la mémoire reste occupée."},
+        {ID_MEM, L"Nombre d'échanges récents que mj garde en tête pour comprendre des demandes comme « refais la même chose »."},
+        {ID_SYSTEM, L"Consignes ajoutées au comportement de l'assistant, par exemple : « Réponds toujours en français »."},
+        {ID_AUTO, L"Les commandes sans risque (afficher, lister, ouvrir un dossier...) s'exécutent aussitôt. Les autres demandent toujours une confirmation, sauf si « Sans garde-fou » est coché."},
+        {ID_NOGUARD, L"ATTENTION : toutes les commandes s'exécutent sans confirmation, y compris celles qui modifient ou suppriment des fichiers. Décochez pour retrouver la demande de confirmation."},
+        {ID_WEB, L"Autorise mj à chercher sur internet (duck.ai dans votre navigateur) et dans la documentation officielle Microsoft pour les questions techniques."},
+        {ID_PRELOAD, L"Charge le modèle en arrière-plan à l'ouverture de Windows, pour que la première demande soit immédiate. Utilise de la mémoire en permanence."},
+        {ID_VOICE, L"Active la saisie vocale avec le micro de cet ordinateur : bouton Dicter ici, ou « mj --voix » dans la console. Demande la reconnaissance vocale de Windows."},
+        {ID_SAVE, L"Enregistre tous les réglages de la fenêtre. À faire après chaque modification."},
+        {ID_UNLOAD, L"Retire le modèle de la mémoire pour la libérer. Il sera rechargé automatiquement à la prochaine demande."},
+        {ID_FORGET, L"Efface l'historique des échanges que mj garde en mémoire. Utile après un changement de modèle."},
+        {ID_GO, L"Installe la commande mj si ce n'est pas déjà fait, puis ouvre directement la console. Tapez-y « mj » suivi de votre demande."},
+        {ID_TOKEN, L"Jeton d'accès GitHub en lecture seule, nécessaire pour télécharger les mises à jour du dépôt privé. À saisir une seule fois : il est ensuite conservé, chiffré, pour votre session Windows."},
+        {ID_UPDATE, L"Vérifie si une version plus récente de TermChat existe sur GitHub et propose de l'installer."},
+        {ID_SVC, L"Démarre ou arrête le service mj en arrière-plan. Démarré, il garde le modèle chargé pour répondre vite ; arrêté, la mémoire est libérée."},
+        {ID_KILL, L"Termine tous les autres processus mj.exe et TermChat.exe de votre session. À utiliser si mj se bloque (message « tube détenu par un autre programme »)."},
+        {ID_LOG, L"Conversation de test : sert uniquement à vérifier que le modèle répond. Aucune commande n'est exécutée ici."},
+        {ID_INPUT, L"Écrivez ici une demande de test, puis Entrée."},
+        {ID_MIC, L"Dicter votre demande au micro (nécessite d'activer « Saisie vocale » dans les options)."},
+        {ID_SEND, L"Envoie la demande au modèle."},
+        {ID_STOP, L"Interrompt la réponse en cours."},
+        {ID_CLEAR, L"Efface la conversation de test affichée."},
+    };
+    for (const Tip & t : tips) addTip(t.id, t.text);
+}
+
+// "Optimiser" : lit la machine et règle les champs numériques (sans enregistrer).
+void optimizeNow() {
+    Config c;
+    c.model = unquote(narrow(getText(ID_MODEL)));
+    Machine m = probeMachine();
+    std::string report = optimize(c, m);
+    if (!c.model.empty() && GetFileAttributesW(widen(c.model).c_str()) != INVALID_FILE_ATTRIBUTES) {
+        setText(ID_GPU, std::to_string(c.gpu_layers));
+        setText(ID_CTX, std::to_string(c.ctx));
+        setText(ID_MAX, std::to_string(c.max_tokens));
+        setText(ID_KEEP, std::to_string(c.keep_minutes));
+        setText(ID_MEM, std::to_string(c.memory));
+        char t[16]; snprintf(t, sizeof t, "%.2f", c.temperature);
+        setText(ID_TEMP, t);
+        status("Réglages optimisés pour cet ordinateur : cliquez sur Enregistrer pour les garder.");
+    } else if (!c.model.empty()) {
+        report = "Fichier du modèle introuvable : " + c.model;
+    }
+    MessageBoxW(g_win, widen(report).c_str(), L"TermChat - Optimiser", MB_ICONINFORMATION);
+}
+
+// "Go mj" : installe la commande si besoin, puis ouvre la console prête à l'emploi.
+void goMj() {
+    if (g_busy || g_updating || !save()) return;
+    std::string message;
+    if (!upd::installCommand(message)) { status(message); MessageBoxW(g_win, widen(message).c_str(), L"TermChat", MB_ICONWARNING); return; }
+    applyLoading();
+    wchar_t sys[MAX_PATH], prof[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    DWORD pn = GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH);
+    std::wstring cmd = std::wstring(sys) + L"\\cmd.exe";
+    std::wstring line = L"cmd.exe /d /s /k \"title TermChat & echo. & echo   TermChat est pret. Tapez mj suivi de votre demande, par exemple : mj ouvre word & echo.\"";
+    // le PATH de la nouvelle console doit contenir tout de suite le dossier de mj
+    std::wstring oldPath(32768, 0);
+    oldPath.resize(GetEnvironmentVariableW(L"PATH", &oldPath[0], 32768));
+    SetEnvironmentVariableW(L"PATH", (installDir() + L";" + oldPath).c_str());
+    STARTUPINFOW si = {}; si.cb = sizeof si;
+    PROCESS_INFORMATION pi = {};
+    bool ok = CreateProcessW(cmd.c_str(), &line[0], nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr,
+                             pn && pn < MAX_PATH ? prof : nullptr, &si, &pi) != 0;
+    SetEnvironmentVariableW(L"PATH", oldPath.c_str());
+    if (ok) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); status("Console ouverte : tapez mj suivi de votre demande."); }
+    else status("Impossible d'ouvrir la console.");
 }
 
 void create() {
     Config c = loadConfig();
     addEdit(ID_MODEL);
     addButton(L"Parcourir...", ID_BROWSE);
+    addButton(L"Optimiser", ID_OPTIMIZE);
     for (int id : {ID_GPU, ID_CTX, ID_MAX, ID_KEEP, ID_MEM}) addEdit(id, ES_NUMBER);
     addEdit(ID_TEMP);
     addEdit(ID_SYSTEM);
-    addEdit(ID_MMPROJ);
-    addButton(L"Parcourir...", ID_MMBROWSE);
 
     struct T { int id; const wchar_t * text; bool on; };
     const T toggles[] = {
         {ID_AUTO, L"Exécuter aussitôt les commandes sans risque", c.auto_run != 0},
-        {ID_WEB, L"Autoriser la recherche web (duck.ai, Wikipédia)", c.web != 0},
-        {ID_PRELOAD, L"Précharger le modèle à l'ouverture de Windows", c.preload != 0},
         {ID_NOGUARD, L"Sans garde-fou (aucune confirmation)", c.no_guard != 0},
+        {ID_WEB, L"Autoriser la recherche web (duck.ai, documentation Microsoft)", c.web != 0},
+        {ID_PRELOAD, L"Précharger le modèle à l'ouverture de Windows", c.preload != 0},
         {ID_VOICE, L"Saisie vocale (micro de cet ordinateur)", c.voice != 0},
-        {ID_WEBCAM, L"Webcam (photo décrite par le modèle)", c.webcam != 0},
     };
     for (auto & t : toggles) { addButton(t.text, t.id); g_on[t.id] = t.on; }
 
     addButton(L"Enregistrer", ID_SAVE);
     addButton(L"Décharger le modèle", ID_UNLOAD);
     addButton(L"Effacer la mémoire", ID_FORGET);
-    addButton(L"Installer la commande mj", ID_INSTALL);
+    addButton(L"Go mj", ID_GO);
     addEdit(ID_TOKEN, ES_PASSWORD);
     SendMessageW(item(ID_TOKEN), 0x1501 /*EM_SETCUEBANNER*/, TRUE, (LPARAM) (upd::hasToken() ? L"jeton enregistré" : L"jeton GitHub"));
     addButton(L"Vérifier / Mettre à jour", ID_UPDATE);
@@ -610,14 +683,12 @@ void create() {
     addEdit(ID_INPUT);
     SendMessageW(item(ID_INPUT), 0x1501, TRUE, (LPARAM) L"Écrivez une demande...");
     addButton(L"Dicter", ID_MIC);
-    addButton(L"Photo", ID_PHOTO);
     addButton(L"Envoyer", ID_SEND);
     addButton(L"Arrêter", ID_STOP);
     addButton(L"Effacer", ID_CLEAR);
     applyWindowTheme(item(ID_LOG), true);
 
     setText(ID_MODEL, c.model);
-    setText(ID_MMPROJ, c.mmproj);
     setText(ID_GPU, std::to_string(c.gpu_layers));
     setText(ID_CTX, std::to_string(c.ctx));
     setText(ID_MAX, std::to_string(c.max_tokens));
@@ -626,9 +697,10 @@ void create() {
     setText(ID_KEEP, std::to_string(c.keep_minutes));
     setText(ID_MEM, std::to_string(c.memory));
     setText(ID_SYSTEM, c.system);
+    makeTips();
     g_svcOn = serviceRunning();
     refreshButtons();
-    status("Les commandes proposées ne sont pas exécutées dans cette fenêtre.");
+    status("Passez la souris sur un élément pour en savoir plus.");
 }
 
 void paint(HWND h) {
@@ -643,7 +715,7 @@ void paint(HWND h) {
     DeleteObject(bg);
 
     text(dc, L"TermChat", g_titleR, g_t.text, g_title);
-    text(dc, std::wstring(L"Assistant local en ligne de commande · version ") + widen(VERSION), g_subR, g_t.subtle, g_small);
+    text(dc, std::wstring(L"Votre assistant en console : tapez mj suivi d'une phrase, l'action est exécutée · version ") + widen(VERSION), g_subR, g_t.subtle, g_small);
 
     // pastille d'état du service
     roundBox(dc, g_pillR, (g_pillR.bottom - g_pillR.top) / 2, g_t.card, g_t.border);
@@ -658,7 +730,10 @@ void paint(HWND h) {
 
     for (auto & r : g_cards) roundBox(dc, r, S(12), g_t.card, g_t.border);
     for (auto & r : g_fields) roundBox(dc, r, S(8), g_t.field, g_t.border);
-    for (auto & l : g_labels) text(dc, l.s, l.r, l.kind ? g_t.text : g_t.subtle, l.kind ? g_bold : g_small);
+    for (auto & l : g_labels) {
+        if (l.kind == 2) text(dc, l.s, l.r, g_t.subtle, g_small, DT_LEFT | DT_WORDBREAK);
+        else text(dc, l.s, l.r, l.kind ? g_t.text : g_t.subtle, l.kind ? g_bold : g_small);
+    }
     text(dc, g_status, g_statusR, g_t.subtle, g_small);
 
     BitBlt(dc0, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
@@ -676,7 +751,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_PAINT: paint(h); return 0;
         case WM_TIMER: refreshService(); return 0;
         case WM_SERVICE: refreshService(); status("Service prêt."); return 0;
-        case WM_GETMINMAXINFO: ((MINMAXINFO *) lp)->ptMinTrackSize = {S(1030), S(700)}; return 0;
+        case WM_GETMINMAXINFO: ((MINMAXINFO *) lp)->ptMinTrackSize = {S(1080), S(740)}; return 0;
         case WM_DRAWITEM: drawButton((const DRAWITEMSTRUCT *) lp); return TRUE;
         case WM_CTLCOLOREDIT:
         case WM_CTLCOLORSTATIC:
@@ -692,7 +767,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             switch (id) {
                 case ID_BROWSE: browseFor(ID_MODEL, L"Modèles GGUF (*.gguf)\0*.gguf\0Tous les fichiers\0*.*\0"); break;
-                case ID_MMBROWSE: browseFor(ID_MMPROJ, L"Projecteurs de vision (*.gguf)\0*.gguf\0Tous les fichiers\0*.*\0"); break;
+                case ID_OPTIMIZE: optimizeNow(); break;
                 case ID_SAVE: if (save() && !g_busy) applyLoading(); break;
                 case ID_UNLOAD: {
                     std::string err;
@@ -708,13 +783,12 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     refreshService();
                     break;
                 }
-                case ID_INSTALL: installMj(); break;
+                case ID_GO: goMj(); break;
                 case ID_FORGET: saveMemory({}, 0); status("Mémoire de conversation effacée."); break;
                 case ID_UPDATE: checkUpdate(); break;
                 case ID_SVC: toggleService(); break;
                 case ID_KILL: killAll(); break;
                 case ID_MIC: dictate(); break;
-                case ID_PHOTO: takeAndDescribe(); break;
                 case ID_SEND: send(); break;
                 case IDOK: if (GetFocus() == item(ID_INPUT)) send(); break;
                 case ID_STOP: g_cancel = true; status("Arrêt demandé..."); break;
@@ -744,12 +818,8 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_updating) { status("Mise à jour en cours, veuillez patienter..."); return 0; }
             break;
         case WM_FINISHED:
-            if (g_visionTurn) {
-                status(wp ? "Prêt." : "Erreur");
-            } else {
-                if (wp && !g_answer.empty()) { g_history.push_back({"assistant", g_answer}); status("Prêt."); }
-                else if (!g_history.empty()) g_history.pop_back();
-            }
+            if (wp && !g_answer.empty()) { g_history.push_back({"assistant", g_answer}); status("Prêt."); }
+            else if (!g_history.empty()) g_history.pop_back();
             if (g_cancel) status("Réponse interrompue.");
             append("\n\n");
             busy(false);
@@ -786,13 +856,14 @@ int runGui() {
     wc.lpszClassName = L"TermChatWindow";
     RegisterClassW(&wc);
     RECT work; SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int w = std::min<int>(S(1060), work.right - work.left), hgt = std::min<int>(S(900), work.bottom - work.top);
+    int w = std::min<int>(S(1180), work.right - work.left), hgt = std::min<int>(S(900), work.bottom - work.top);
     HWND win = CreateWindowExW(0, wc.lpszClassName, L"TermChat", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                                CW_USEDEFAULT, CW_USEDEFAULT, w, hgt, nullptr, nullptr, inst, nullptr);
     applyWindowTheme(win, false);
     ShowWindow(win, SW_SHOWNORMAL);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (g_tip && m.message >= WM_MOUSEFIRST && m.message <= WM_MOUSELAST) SendMessageW(g_tip, TTM_RELAYEVENT, 0, (LPARAM) &m);
         if (!IsDialogMessageW(win, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
     }
     return 0;

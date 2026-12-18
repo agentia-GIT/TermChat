@@ -1,4 +1,4 @@
-// Outils de l'assistant : applications installées, Wikipédia, recherche dans le navigateur.
+// Outils de l'assistant : applications installées, documentation Microsoft, recherche dans le navigateur.
 #pragma once
 #include "command.h"
 #include "update.h"
@@ -84,23 +84,21 @@ inline std::string urlEncode(const std::string & s) {
 }
 
 // Extraits d'introduction des articles les plus proches. sources : titres et liens.
-inline bool wikiExtracts(const std::string & query, std::string & extracts, std::string & sources) {
-    std::string path = "/w/api.php?action=query&format=json&generator=search&gsrlimit=3&prop=extracts&exintro=1&explaintext=1"
-                       "&exlimit=3&gsrsearch=" + urlEncode(query.substr(0, 250)), body;
-    if (upd::httpGet(L"fr.wikipedia.org", widen(path), "", L"application/json", body, 2u << 20) != 200) return false;
+// Documentation Microsoft (Microsoft Learn) : titres, résumés et adresses des meilleures pages en français.
+inline bool docExtracts(const std::string & query, std::string & extracts, std::string & sources) {
+    std::string path = "/api/search?locale=fr-fr&$top=4&search=" + urlEncode(query.substr(0, 250)), body;
+    if (upd::httpGet(L"learn.microsoft.com", widen(path), "", L"application/json", body, 2u << 20) != 200) return false;
     try {
-        for (auto & page : nlohmann::json::parse(body).at("query").at("pages")) {
-            std::string title = page.value("title", ""), text = page.value("extract", "");
-            if (text.size() > 1500) {
-                size_t n = 1500;
+        for (auto & r : nlohmann::json::parse(body).at("results")) {
+            std::string title = r.value("title", ""), text = r.value("description", ""), url = r.value("url", "");
+            if (url.empty() || title.empty()) continue;
+            if (text.size() > 1200) {
+                size_t n = 1200;
                 while (n && (text[n] & 0xC0) == 0x80) --n;
                 text.resize(n);
             }
-            if (text.empty()) continue;
             extracts += "## " + title + "\n" + text + "\n";
-            std::string link = title;
-            std::replace(link.begin(), link.end(), ' ', '_');
-            sources += "  https://fr.wikipedia.org/wiki/" + urlEncode(link) + "\n";
+            sources += "  " + url + "\n";
         }
     } catch (const std::exception &) { return false; }
     return !extracts.empty();

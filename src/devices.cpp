@@ -1,11 +1,9 @@
 #include "devices.h"
 
-#include <mfapi.h>
-#include <mferror.h>
-#include <mfidl.h>
-#include <mfreadwrite.h>
+#include <dxgi.h>
 #include <tlhelp32.h>
 #include <cstring>
+#include "gguf.h"
 
 namespace tc {
 namespace {
@@ -100,116 +98,111 @@ bool listen(std::string & text, std::string & err) {
     return false;
 }
 
-// ----------------------------------------------------------------- webcam ----
-namespace {
-template <class T> void release(T *& p) { if (p) { p->Release(); p = nullptr; } }
-} // namespace
-
-bool takePhoto(Photo & photo, std::string & err) {
-    bool coInit = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
-    bool mf = false, ok = false;
-    IMFAttributes * attr = nullptr, * rattr = nullptr;
-    IMFActivate ** devs = nullptr;
-    UINT32 count = 0;
-    IMFMediaSource * source = nullptr;
-    IMFSourceReader * reader = nullptr;
-    IMFMediaType * want = nullptr, * cur = nullptr;
-    IMFSample * sample = nullptr;
-
-    do {
-        if (FAILED(MFStartup(MF_VERSION))) { err = "Media Foundation indisponible."; break; }
-        mf = true;
-        if (FAILED(MFCreateAttributes(&attr, 1)) ||
-            FAILED(attr->SetGUID(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID)) ||
-            FAILED(MFEnumDeviceSources(attr, &devs, &count)) || count == 0) {
-            err = "aucune webcam détectée (ou accès refusé : Paramètres > Confidentialité > Caméra).";
-            break;
-        }
-        if (FAILED(devs[0]->ActivateObject(IID_PPV_ARGS(&source)))) { err = "webcam occupée ou inaccessible."; break; }
-        if (FAILED(MFCreateAttributes(&rattr, 1)) || FAILED(rattr->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE)) ||
-            FAILED(MFCreateSourceReaderFromMediaSource(source, rattr, &reader))) { err = "lecture de la webcam impossible."; break; }
-        if (FAILED(MFCreateMediaType(&want)) || FAILED(want->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
-            FAILED(want->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32)) ||
-            FAILED(reader->SetCurrentMediaType((DWORD) MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, want))) {
-            err = "format d'image de la webcam non pris en charge."; break;
-        }
-        if (FAILED(reader->GetCurrentMediaType((DWORD) MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur))) { err = "format inconnu."; break; }
-        UINT64 fs = 0;
-        cur->GetUINT64(MF_MT_FRAME_SIZE, &fs);
-        const int w = (int) (fs >> 32), h = (int) (fs & 0xFFFFFFFF);
-        if (w < 8 || h < 8 || w > 8192 || h > 8192) { err = "taille d'image invalide."; break; }
-        LONG stride = (LONG) MFGetAttributeUINT32(cur, MF_MT_DEFAULT_STRIDE, 0);
-        const bool bottomUp = stride < 0;
-        if (stride == 0) stride = w * 4;
-        const LONG rowBytes = stride < 0 ? -stride : stride;
-
-        // Les premières images sont sombres (exposition automatique) : on garde la dernière après ~1,5 s.
-        ULONGLONG start = GetTickCount64();
-        int good = 0;
-        IMFSample * last = nullptr;
-        while (GetTickCount64() - start < 4000 && good < 12) {
-            DWORD idx = 0, flags = 0; LONGLONG ts = 0;
-            IMFSample * s = nullptr;
-            HRESULT hr = reader->ReadSample((DWORD) MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &idx, &flags, &ts, &s);
-            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) { release(s); break; }
-            if (!s) continue;
-            release(last); last = s; ++good;
-        }
-        sample = last;
-        if (!sample) { err = "la webcam n'a fourni aucune image."; break; }
-
-        IMFMediaBuffer * buf = nullptr;
-        if (FAILED(sample->ConvertToContiguousBuffer(&buf))) { err = "image illisible."; break; }
-        BYTE * data = nullptr; DWORD maxLen = 0, curLen = 0;
-        if (SUCCEEDED(buf->Lock(&data, &maxLen, &curLen)) && curLen >= (DWORD) rowBytes * h) {
-            // Réduction (≤ 800 pixels de large) : l'image part dans une trame du tube.
-            int step = 1;
-            while (w / step > 800) ++step;
-            const int ow = w / step, oh = h / step;
-            photo.w = ow; photo.h = oh;
-            photo.rgb.assign((size_t) ow * oh * 3, 0);
-            for (int y = 0; y < oh; ++y) {
-                int sy = y * step;
-                const BYTE * row = data + (size_t) (bottomUp ? h - 1 - sy : sy) * rowBytes;
-                for (int x = 0; x < ow; ++x) {
-                    const BYTE * px = row + (size_t) x * step * 4;          // B, G, R, X
-                    char * o = &photo.rgb[((size_t) y * ow + x) * 3];
-                    o[0] = (char) px[2]; o[1] = (char) px[1]; o[2] = (char) px[0];
+// ------------------------------------------------------------- machine ----
+Machine probeMachine() {
+    Machine m;
+    SYSTEM_INFO si; GetSystemInfo(&si);
+    m.cores = (int) si.dwNumberOfProcessors;
+    MEMORYSTATUSEX ms = {sizeof ms};
+    if (GlobalMemoryStatusEx(&ms)) { m.ramMB = ms.ullTotalPhys >> 20; m.freeRamMB = ms.ullAvailPhys >> 20; }
+    // Carte graphique : la mémoire dédiée la plus grande (hors pilote logiciel).
+    typedef HRESULT (WINAPI * CreateFactory)(REFIID, void **);
+    if (HMODULE dxgi = LoadLibraryW(L"dxgi.dll")) {
+        if (auto create = (CreateFactory) (void *) GetProcAddress(dxgi, "CreateDXGIFactory1")) {
+            IDXGIFactory1 * f = nullptr;
+            if (SUCCEEDED(create(__uuidof(IDXGIFactory1), (void **) &f)) && f) {
+                IDXGIAdapter1 * a = nullptr;
+                for (UINT i = 0; f->EnumAdapters1(i, &a) == S_OK; ++i) {
+                    DXGI_ADAPTER_DESC1 d;
+                    if (SUCCEEDED(a->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && (d.DedicatedVideoMemory >> 20) > m.vramMB) {
+                        m.vramMB = d.DedicatedVideoMemory >> 20;
+                        m.gpu = narrow(d.Description);
+                    }
+                    a->Release();
                 }
+                f->Release();
             }
-            ok = true;
-        } else {
-            err = "image de la webcam incomplète.";
         }
-        if (data) buf->Unlock();
-        release(buf);
-    } while (false);
-
-    release(sample); release(cur); release(want); release(reader); release(rattr);
-    if (source) { source->Shutdown(); release(source); }
-    for (UINT32 i = 0; i < count; ++i) devs[i]->Release();
-    if (devs) CoTaskMemFree(devs);
-    release(attr);
-    if (mf) MFShutdown();
-    if (coInit) CoUninitialize();
-    return ok;
+    }
+    return m;
 }
 
-std::wstring photoPath() { return dataPath(L"photo.bmp"); }
-
-bool saveBmp(const Photo & p, const std::wstring & path) {
-    const uint32_t rowSize = (uint32_t) ((p.w * 3 + 3) & ~3), imgSize = rowSize * p.h, total = 54 + imgSize;
-    std::string f(total, 0);
-    auto put32 = [&](size_t at, uint32_t v) { memcpy(&f[at], &v, 4); };
-    f[0] = 'B'; f[1] = 'M';
-    put32(2, total); put32(10, 54); put32(14, 40); put32(18, p.w); put32(22, p.h);
-    f[26] = 1; f[28] = 24; put32(34, imgSize);
-    for (int y = 0; y < p.h; ++y) {                      // BMP : du bas vers le haut, en B,G,R
-        char * dst = &f[54 + (size_t) (p.h - 1 - y) * rowSize];
-        const char * src = &p.rgb[(size_t) y * p.w * 3];
-        for (int x = 0; x < p.w; ++x) { dst[x * 3] = src[x * 3 + 2]; dst[x * 3 + 1] = src[x * 3 + 1]; dst[x * 3 + 2] = src[x * 3]; }
+namespace {
+// Lit dans le fichier GGUF le nombre de couches et le contexte d'entraînement.
+void modelFacts(const std::string & path, int & layers, int & trainCtx) {
+    layers = 0; trainCtx = 0;
+    gguf_init_params ip = {true, nullptr};
+    gguf_context * g = gguf_init_from_file(path.c_str(), ip);
+    if (!g) return;
+    int64_t a = gguf_find_key(g, "general.architecture");
+    if (a >= 0) {
+        std::string arch = gguf_get_val_str(g, a);
+        int64_t k = gguf_find_key(g, (arch + ".block_count").c_str());
+        if (k >= 0) layers = (int) gguf_get_val_u32(g, k);
+        k = gguf_find_key(g, (arch + ".context_length").c_str());
+        if (k >= 0) trainCtx = (int) gguf_get_val_u32(g, k);
     }
-    return writeFile(path, f);
+    gguf_free(g);
+}
+} // namespace
+
+std::string optimize(Config & c, const Machine & m) {
+    std::string out = "Machine : " + std::to_string(m.cores) + " cœurs, " + std::to_string(m.ramMB / 1024) + " Go de mémoire";
+    out += m.vramMB >= 1024 ? ", carte graphique " + m.gpu + " (" + std::to_string(m.vramMB / 1024) + " Go)\n" : ", pas de carte graphique dédiée\n";
+
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    unsigned long long modelMB = 0;
+    if (!c.model.empty() && GetFileAttributesExW(widen(c.model).c_str(), GetFileExInfoStandard, &fa))
+        modelMB = ((unsigned long long) fa.nFileSizeHigh << 32 | fa.nFileSizeLow) >> 20;
+    if (!modelMB) {
+        // Aucun modèle choisi : conseil de taille.
+        unsigned long long budget = m.vramMB >= 1536 ? m.vramMB : m.freeRamMB / 2;
+        const char * advice = budget >= 9000 ? "jusqu'à 13 milliards de paramètres (Q4_K_M)"
+                            : budget >= 5000 ? "7 à 8 milliards de paramètres (Q4_K_M)"
+                            : budget >= 2800 ? "3 à 4 milliards de paramètres (Q4_K_M)"
+                                             : "1 à 2 milliards de paramètres (Q4_K_M)";
+        return out + "Aucun modèle choisi. Pour cette machine, prenez un modèle « Instruct » de " + advice + ".\n";
+    }
+
+    int layers = 0, trainCtx = 0;
+    modelFacts(c.model, layers, trainCtx);
+    const bool gpu = m.vramMB >= 1536;
+    unsigned long long budget = gpu ? m.vramMB : (m.freeRamMB * 6 / 10);   // mémoire utilisable pour le modèle et le contexte
+    const unsigned long long reserve = 500;                                // tampons de calcul
+
+    // Contexte : le plus grand de 2048 / 4096 / 8192 qui tient (≈ 0,12 Mo par jeton), sans dépasser celui du modèle.
+    int ctx = 2048;
+    for (int cand : {4096, 8192}) {
+        if (trainCtx && cand > trainCtx) break;
+        if (modelMB + reserve + (unsigned long long) (cand * 0.12) <= budget) ctx = cand;
+    }
+    if (trainCtx && ctx > trainCtx) ctx = trainCtx;
+    c.ctx = ctx;
+    const unsigned long long kv = (unsigned long long) (ctx * 0.12);
+
+    if (!gpu) {
+        c.gpu_layers = 0;
+        out += "Calcul sur le processeur (pas de carte graphique dédiée).\n";
+    } else if (modelMB + reserve + kv <= budget) {
+        c.gpu_layers = 99;
+        out += "Le modèle (" + std::to_string(modelMB) + " Mo) tient entièrement sur la carte graphique.\n";
+    } else {
+        int total = layers > 0 ? layers : 32;
+        double perLayer = (double) modelMB / (total + 1);
+        long long room = (long long) budget - (long long) reserve - (long long) kv;
+        c.gpu_layers = room > 0 ? std::min(total, (int) (room / perLayer)) : 0;
+        out += "Modèle trop gros pour la carte seule : " + std::to_string(c.gpu_layers) + " couches sur " + std::to_string(total) +
+               " sur la carte, le reste sur le processeur (plus lent).\n";
+    }
+    c.max_tokens = ctx >= 4096 ? 1024 : 512;
+    c.memory = ctx >= 4096 ? 10 : 5;
+    c.keep_minutes = m.freeRamMB >= 6144 ? 0 : 10;
+    if (c.temperature > 0.5f) c.temperature = 0.3f;
+    out += "Réglages appliqués : couches GPU " + std::to_string(c.gpu_layers) + ", contexte " + std::to_string(c.ctx) +
+           ", réponse max " + std::to_string(c.max_tokens) + ", mémoire " + std::to_string(c.memory) + " échanges, " +
+           (c.keep_minutes ? "déchargé après " + std::to_string(c.keep_minutes) + " min d'inactivité" : std::string("modèle toujours chargé")) +
+           ".\nPensez à cliquer sur « Enregistrer ».\n";
+    return out;
 }
 
 // ----------------------------------------------------------------- service ----

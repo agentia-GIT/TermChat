@@ -60,14 +60,13 @@ Modifier `VERSION` (ex. `1.0.1`) et pousser sur `main` : GitHub Actions compile 
 `./build.sh` sur Ubuntu 24.04 (paquets listés en tête du script).
 
 
-## 2.3.0 — voix, webcam, service, nouvelle interface
+## 2.4.0 — assistant en console, sections claires, infobulles
 
-- **Saisie vocale** (case « Saisie vocale ») : `mj --voix` ou `/voix` en conversation, et bouton *Dicter* dans la fenêtre.
-  Utilise la reconnaissance vocale de Windows (System.Speech, français si installé) et le micro par défaut de la machine.
-- **Webcam** (case « Webcam ») : `mj --photo [question]`, ou en phrase (« prends une photo », « que vois-tu »), et bouton *Photo*.
-  La photo est enregistrée dans `%APPDATA%\TermChat\photo.bmp`. Pour la faire décrire, choisir un **modèle de vision**
-  comme modèle principal (ex. Qwen2-VL, Gemma 3, LLaVA) et indiquer son fichier **mmproj** dans la fenêtre.
-- **Service** : la fenêtre affiche l'état du processus `mj.exe --serve`, avec *Démarrer/Arrêter le service* et
-  *Fermer tous les mj.exe* (termine les processus mj.exe/TermChat.exe restés actifs).
-- **Interface** : thème clair ou sombre selon Windows, cartes, interrupteurs, boutons arrondis.
-- Le client accepte désormais un service lancé depuis un autre dossier (même utilisateur, mj.exe ou TermChat.exe).
+TermChat est un **assistant en console** : on tape `mj` suivi d'une phrase, il comprend la demande et **exécute la commande ou l'action** (application, commande locale, web).
+
+- **Go mj** (remplace « Installer la commande ») : installe/met à jour la commande `mj` si besoin puis ouvre directement la console.
+- **Optimiser** (section Modèle) : analyse l'ordinateur (RAM, carte graphique via DXGI, cœurs) et le modèle choisi (fichier GGUF) puis règle couches GPU, contexte, longueur de réponse, mémoire et durée de chargement. Rien n'est enregistré avant d'avoir cliqué sur *Enregistrer*.
+- **Documentation Microsoft** (learn.microsoft.com) remplace Wikipédia pour les questions techniques ; les recherches générales restent sur duck.ai.
+- Sections distinctes : Modèle, Options, Gestion du modèle (Enregistrer / Décharger / Effacer la mémoire, chacun expliqué), Console, Mises à jour, Test de conversation.
+- **Infobulles** sur tous les éléments de la fenêtre.
+- La webcam et la gestion d'image ont été retirées ; la saisie vocale est conservée.

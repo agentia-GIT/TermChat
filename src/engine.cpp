@@ -3,8 +3,6 @@
 #include "chat.h"
 #include "ggml-backend.h"
 #include "llama.h"
-#include "mtmd.h"
-#include "mtmd-helper.h"
 
 #include <atomic>
 #include <cmath>
@@ -24,12 +22,8 @@ struct Engine {
     common_chat_templates_ptr tmpls;
     std::string signature, note;
     std::vector<llama_token> cached;      // jetons déjà calculés dans le contexte
-    mtmd_context * vision = nullptr;      // projecteur d'image, chargé à la demande
-    std::string visionSig;
 
     void unload() {
-        if (vision) mtmd_free(vision);
-        vision = nullptr; visionSig.clear();
         tmpls.reset();
         if (ctx) llama_free(ctx);
         if (model) llama_model_free(model);
@@ -92,8 +86,8 @@ std::string systemPrompt(const Config & c, const std::string & context) {
         "aucune explication, jamais de PowerShell si cmd suffit.\n"
         "Règle 2 : pour ouvrir une application installée, réponds par un bloc ```app contenant seulement son nom.\n"
         "Règle 3 : pour chercher sur internet dans le navigateur, bloc ```web contenant la recherche.\n"
-        "Règle 4 : pour une question sur un fait, une personne, un lieu ou une notion dont tu n'es pas certain, "
-        "bloc ```wiki contenant le sujet.\n"
+        "Règle 4 : pour une question technique (fonctionnement d'une commande, d'un outil, d'une erreur Windows, d'un "
+        "logiciel Microsoft), bloc ```doc contenant les mots-clés à chercher dans la documentation Microsoft.\n"
         "Règle 5 : sinon, réponds brièvement en texte, sans bloc.\n"
         "Le programme exécute lui-même la commande : n'invente pas son résultat.\n"
         "Date : " + std::string(date) + "\nDossier courant et dossiers de l'utilisateur :\n" + context + "\n";
@@ -107,7 +101,8 @@ const char * const EXAMPLES[][2] = {
     {"quelle est mon adresse IP", "```cmd\nipconfig\n```"},
     {"ouvre excel", "```app\nExcel\n```"},
     {"cherche sur internet les horaires de train Paris Lyon", "```web\nhoraires train Paris Lyon\n```"},
-    {"qui est Ada Lovelace", "```wiki\nAda Lovelace\n```"},
+    {"comment fonctionne la commande robocopy", "```doc\nrobocopy\n```"},
+    {"qui est Ada Lovelace", "```web\nAda Lovelace\n```"},
     {"liste les fichiers texte d'ici", "```cmd\ndir *.txt\n```"},
 };
 
@@ -271,109 +266,6 @@ void generate(Engine & e, const Config & c, const std::string & cwd, std::vector
     sendFrame(pipe, 'D');
 }
 
-// Décrit une image (RGB) avec le modèle de vision. Charge : "L H question\n" puis les octets RGB.
-void describe(Engine & e, const Config & c, const std::string & data, HANDLE pipe) {
-    size_t nl = data.find('\n');
-    int w = 0, h = 0, off = 0;
-    if (nl == std::string::npos || sscanf(data.c_str(), "%d %d %n", &w, &h, &off) < 2 || w < 8 || h < 8 ||
-        data.size() - nl - 1 != (size_t) w * h * 3) { sendFrame(pipe, 'E', "image invalide."); return; }
-    std::string question = trim(data.substr(off, nl - off));
-    if (question.empty()) question = "Décris ce que tu vois sur cette image.";
-    if (c.mmproj.empty()) {
-        sendFrame(pipe, 'E', "aucun projecteur de vision (mmproj) configuré : réglages, section Webcam.");
-        return;
-    }
-    if (GetFileAttributesW(widen(c.mmproj).c_str()) == INVALID_FILE_ATTRIBUTES) {
-        sendFrame(pipe, 'E', "projecteur de vision introuvable : " + c.mmproj); return;
-    }
-    std::string err;
-    if (!e.ensure(c, pipe, err)) { sendFrame(pipe, 'E', err); return; }
-    if (!e.vision || e.visionSig != c.mmproj) {
-        if (e.vision) mtmd_free(e.vision);
-        sendFrame(pipe, 'K');
-        mtmd_context_params mp = mtmd_context_params_default();
-        mp.use_gpu = c.gpu_layers > 0;
-        mp.print_timings = false;
-        mp.warmup = false;
-        SYSTEM_INFO si; GetSystemInfo(&si);
-        mp.n_threads = std::max(1, (int) si.dwNumberOfProcessors / 2);
-        e.vision = mtmd_init_from_file(c.mmproj.c_str(), e.model, mp);
-        e.visionSig = c.mmproj;
-        if (!e.vision || !mtmd_support_vision(e.vision)) {
-            if (e.vision) mtmd_free(e.vision);
-            e.vision = nullptr; e.visionSig.clear();
-            sendFrame(pipe, 'E', "projecteur de vision incompatible avec ce modèle (il faut un modèle de vision et son fichier mmproj).");
-            return;
-        }
-    }
-
-    common_chat_templates_inputs in;
-    common_chat_msg sys, usr;
-    sys.role = "system"; sys.content = "Tu es TermChat. Tu réponds en français, brièvement et précisément, à propos de l'image fournie.";
-    usr.role = "user"; usr.content = std::string(mtmd_default_marker()) + "\n" + question;
-    in.messages.push_back(sys); in.messages.push_back(usr);
-    in.enable_thinking = false;
-    in.reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
-    common_chat_params params;
-    try {
-        params = common_chat_templates_apply(e.tmpls.get(), in);
-    } catch (const std::exception &) {
-        in.messages.erase(in.messages.begin());
-        in.messages.front().content = sys.content + "\n" + in.messages.front().content;
-        params = common_chat_templates_apply(e.tmpls.get(), in);
-    }
-    std::string prompt;
-    for (auto & part : params.prompt.parts) prompt += part.text;
-
-    mtmd_bitmap * bmp = mtmd_bitmap_init((uint32_t) w, (uint32_t) h, (const unsigned char *) data.data() + nl + 1);
-    mtmd_input_chunks * chunks = mtmd_input_chunks_init();
-    mtmd_input_text txt = {prompt.c_str(), prompt.size(), true, true};
-    const mtmd_bitmap * bitmaps[1] = {bmp};
-    int32_t rc = mtmd_tokenize(e.vision, chunks, &txt, bitmaps, 1);
-    mtmd_bitmap_free(bmp);
-    if (rc != 0) {
-        mtmd_input_chunks_free(chunks);
-        sendFrame(pipe, 'E', "préparation de l'image impossible (code " + std::to_string(rc) + ").");
-        return;
-    }
-    llama_memory_t mem = llama_get_memory(e.ctx);
-    llama_memory_clear(mem, true);
-    e.cached.clear();
-    sendFrame(pipe, 'K');
-    llama_pos nPast = 0;
-    rc = mtmd_helper_eval_chunks(e.vision, e.ctx, chunks, 0, 0, 512, true, &nPast);
-    mtmd_input_chunks_free(chunks);
-    if (rc != 0) {
-        llama_memory_clear(mem, true);
-        sendFrame(pipe, 'E', "analyse de l'image impossible : contexte trop petit ? (augmentez « Contexte (tokens) »)");
-        return;
-    }
-
-    const llama_vocab * vocab = llama_model_get_vocab(e.model);
-    const int n_ctx = (int) llama_n_ctx(e.ctx);
-    std::unique_ptr<llama_sampler, void (*)(llama_sampler *)> smpl(
-        llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
-    llama_sampler_chain_add(smpl.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.05f, 0.0f, 0.0f));
-    llama_sampler_chain_add(smpl.get(), llama_sampler_init_greedy());
-    std::string pending;
-    bool aborted = false;
-    for (int i = 0; i < c.max_tokens && nPast < n_ctx; ++i, ++nPast) {
-        llama_token tok = llama_sampler_sample(smpl.get(), e.ctx, -1);
-        if (llama_vocab_is_eog(vocab, tok)) break;
-        char buf[512];
-        int n = llama_token_to_piece(vocab, tok, buf, sizeof buf, 0, true);
-        if (n > 0) pending.append(buf, n);
-        size_t ok = completeUtf8(pending);
-        if (ok) { if (!sendFrame(pipe, 'T', pending.substr(0, ok))) { aborted = true; break; } pending.erase(0, ok); }
-        else if (!sendFrame(pipe, 'K')) { aborted = true; break; }
-        if (!alive(pipe)) { aborted = true; break; }
-        if (llama_decode(e.ctx, llama_batch_get_one(&tok, 1)) != 0) break;
-    }
-    llama_memory_clear(mem, true);        // le cache contient l'image : il ne sert plus
-    e.cached.clear();
-    if (!aborted) sendFrame(pipe, 'D');
-}
-
 DWORD WINAPI watchdog(void *) {
     for (;;) {
         Sleep(1000);
@@ -438,12 +330,6 @@ int runServer() {
                     if (engine.ensure(c, pipe, err)) sendFrame(pipe, 'D');
                     else sendFrame(pipe, 'E', err);
                 } catch (const std::exception & ex) { sendFrame(pipe, 'E', ex.what()); }
-            }
-            else if (type == 'V') {
-                Config c = loadConfig();
-                g_keep = c.keep_minutes;
-                try { describe(engine, c, data, pipe); }
-                catch (const std::exception & ex) { sendFrame(pipe, 'E', std::string("erreur : ") + ex.what()); }
             }
             else if (type == 'I') {
                 Config c = loadConfig();

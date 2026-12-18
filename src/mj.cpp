@@ -16,9 +16,6 @@ using namespace tc;
 
 namespace {
 
-int look(const std::string & question, const tc::Config & c);
-bool isLookRequest(const std::string & question, std::string & ask);
-
 bool isConsole(DWORD which) { DWORD m; return GetConsoleMode(GetStdHandle(which), &m) != 0; }
 
 void print(const std::string & s, DWORD which = STD_OUTPUT_HANDLE) {
@@ -73,7 +70,7 @@ bool chat(std::vector<Message> & history, std::string & answer) {
         return true;
     });
     if (!answer.empty() && extractCommand(answer).text.empty() && toolBlock(answer, "app").empty() &&
-        toolBlock(answer, "web").empty() && toolBlock(answer, "wiki").empty()) print(answer + "\n");
+        toolBlock(answer, "web").empty() && toolBlock(answer, "doc").empty() && toolBlock(answer, "wiki").empty()) print(answer + "\n");
     return ok && !failed;
 }
 
@@ -215,12 +212,12 @@ void searchInBrowser(const std::string & query, bool autoRun) {
     openShell(widen("https://duck.ai/?q=" + urlEncode(query)));
 }
 
-// Question de connaissance : extraits Wikipédia résumés par le modèle, sans aucune exécution.
-void answerFromWiki(const std::string & question, const std::string & subject) {
+// Question technique : pages de la documentation Microsoft résumées par le modèle, sans aucune exécution.
+void answerFromDocs(const std::string & question, const std::string & subject) {
     std::string extracts, sources, text;
-    info("Recherche Wikipédia : " + subject + "...\n");
-    if (!wikiExtracts(subject, extracts, sources)) {
-        print("Rien trouvé sur Wikipédia. Essayez : mj cherche sur internet " + subject + "\n");
+    info("Recherche dans la documentation Microsoft : " + subject + "...\n");
+    if (!docExtracts(subject, extracts, sources)) {
+        print("Rien trouvé dans la documentation Microsoft. Essayez : mj cherche sur internet " + subject + "\n");
         return;
     }
     ask("RESUME", {{"user", "Question : " + question + "\n\nExtraits :\n" + extracts}}, [&](char t, const std::string & s) {
@@ -233,7 +230,8 @@ void answerFromWiki(const std::string & question, const std::string & subject) {
 
 // Applications et web. Renvoie true si la réponse demandait l'un de ces outils.
 bool useTool(const std::string & question, const std::string & answer, const Config & c, bool fromPipe) {
-    std::string app = toolBlock(answer, "app"), web = toolBlock(answer, "web"), wiki = toolBlock(answer, "wiki");
+    std::string app = toolBlock(answer, "app"), web = toolBlock(answer, "web"), wiki = toolBlock(answer, "doc");
+    if (wiki.empty()) wiki = toolBlock(answer, "wiki");
     if (app.empty() && web.empty() && wiki.empty()) return false;
     if (fromPipe || !isConsole(STD_INPUT_HANDLE) || !isConsole(STD_OUTPUT_HANDLE)) { print(answer + "\n"); return true; }
     if (!app.empty()) {
@@ -243,7 +241,7 @@ bool useTool(const std::string & question, const std::string & answer, const Con
     }
     else if (!c.web) print("La recherche sur le web est désactivée dans les paramètres.\n");
     else if (!web.empty()) searchInBrowser(web, c.auto_run != 0 || c.no_guard != 0);
-    else answerFromWiki(question, wiki);
+    else answerFromDocs(question, wiki);
     return true;
 }
 
@@ -296,8 +294,6 @@ int perform(const std::string & answer, const Config & c, bool fromPipe, bool in
 // Demandes comprises sans le modèle, puis demandes déjà réussies. Renvoie false sinon.
 bool handleLocally(const std::string & question, const Config & c, bool interactive) {
     if (!isConsole(STD_INPUT_HANDLE) || !isConsole(STD_OUTPUT_HANDLE)) return false;
-    std::string lookQuestion;
-    if (c.webcam && isLookRequest(question, lookQuestion)) { look(lookQuestion, c); return true; }
     Intent in = parseIntent(question);
     if (in.kind == Intent::Web && c.web) { searchInBrowser(narrow(in.target), true); return true; }
     if (in.kind == Intent::Cd) {
@@ -337,41 +333,6 @@ bool dictate(const Config & c, std::string & text) {
     return true;
 }
 
-// Photo avec la webcam, puis description par le modèle de vision.
-int look(const std::string & question, const Config & c) {
-    if (!c.webcam) { print("Webcam désactivée : cochez-la dans mj --config.\n"); return 1; }
-    info("Photo en cours...\n");
-    Photo p; std::string err;
-    if (!takePhoto(p, err)) { print("TermChat : " + err + "\n"); return 1; }
-    saveBmp(p, photoPath());
-    if (c.mmproj.empty()) {
-        print("Photo enregistrée : " + narrow(photoPath()) + "\nPour la faire décrire, indiquez un modèle de vision et son fichier mmproj dans mj --config.\n");
-        return 0;
-    }
-    bool failed = false;
-    askVision(question, p.w, p.h, p.rgb, [&](char t, const std::string & s) {
-        if (t == 'T') print(sanitize(s));
-        else if (t == 'S') info(s + "\n");
-        else if (t == 'E') { failed = true; info("\nTermChat : " + s + "\n"); }
-        return true;
-    });
-    print("\n");
-    return failed ? 1 : 0;
-}
-
-// "prends une photo", "regarde ...", "que vois-tu", "qu'est-ce que tu vois"
-bool isLookRequest(const std::string & question, std::string & ask) {
-    std::wstring s = normalize(question);
-    ask.clear();
-    for (const wchar_t * w : {L"prends une photo", L"prends-moi en photo", L"prend une photo", L"fais une photo", L"prends la webcam"})
-        if (s.compare(0, wcslen(w), w) == 0) return true;
-    for (const wchar_t * w : {L"que vois-tu", L"que vois tu", L"qu'est-ce que tu vois", L"qu'est ce que tu vois", L"qu'est-ce que tu vois",
-                              L"décris ce que tu vois", L"decris ce que tu vois", L"décris l'image", L"regarde la webcam", L"regarde par la webcam",
-                              L"regarde avec la webcam", L"regarde-moi", L"regarde moi", L"regarde ceci", L"regarde ça", L"regarde ca"})
-        if (s.compare(0, wcslen(w), w) == 0) { ask = question; return true; }
-    return false;
-}
-
 int control(char type) {
     std::string err;
     HANDLE h = connectServer(false, err);
@@ -406,7 +367,6 @@ void help() {
         "  mj                         conversation (\"exit\" pour quitter)\n"
         "  type journal.txt | mj explique ces erreurs\n\n"
         "  mj --voix      dicter la demande au micro (option à cocher dans mj --config)\n"
-        "  mj --photo [q] photo avec la webcam, décrite par un modèle de vision\n"
         "  mj --config    réglages, test et mises à jour\n"
         "  mj --oubli     effacer la mémoire de conversation\n"
         "  mj --status    état du modèle en mémoire\n"
@@ -465,7 +425,6 @@ int wmain() {
 
     const Config config = loadConfig();
     if (args == "--voix" || args == "-v") { if (!dictate(config, args)) return 1; }
-    if (args == "--photo" || args.compare(0, 8, "--photo ") == 0) return look(args.size() > 8 ? args.substr(8) : "", config);
     const int keep = config.memory;
     std::vector<Message> history = keep > 0 ? loadMemory() : std::vector<Message>();
     std::string answer;
@@ -490,7 +449,6 @@ int wmain() {
         std::string q;
         if (!readLine(q) || q == "exit" || q == "quit") break;
         if (q == "/voix") { if (!dictate(config, q)) continue; }
-        if (q == "/photo" || q.compare(0, 7, "/photo ") == 0) { look(q.size() > 7 ? q.substr(7) : "", config); continue; }
         if (q == "cls") { system("cls"); history.clear(); saveMemory(history, 0); continue; }
         if (q.empty()) continue;
         if (handleLocally(q, config, true)) continue;

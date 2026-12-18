@@ -39,13 +39,13 @@ cmake -S "$LLAMA" -B "$B" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$OUT/mingw.cmake" -DC
   -DGGML_VULKAN=ON -DVulkan_INCLUDE_DIR="$DEPS/inc" -DVulkan_LIBRARY="$DEPS/lib/libvulkan-1.a" \
   -DVulkan_GLSLC_EXECUTABLE=/usr/bin/glslc -DSPIRV-Headers_DIR="$ROOT/build-tools" -DTERMCHAT_DEPS="$DEPS" \
   -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=OFF \
-  -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_MTMD=ON
+  -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_OPENSSL=OFF
 ninja -C "$B" -j"$JOBS"
 
 CXX=x86_64-w64-mingw32-g++-posix
 FLAGS=(-std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter
        -D_WIN32_WINNT=0x0A00 -DUNICODE -D_UNICODE "-DTC_VERSION=\"$VERSION\""
-       -isystem "$LLAMA/tools/mtmd" -isystem "$LLAMA/include" -isystem "$LLAMA/ggml/include" -isystem "$LLAMA/common" -isystem "$LLAMA/vendor")
+       -isystem "$LLAMA/include" -isystem "$LLAMA/ggml/include" -isystem "$LLAMA/common" -isystem "$LLAMA/vendor")
 (cd "$ROOT/src" && x86_64-w64-mingw32-windres app.rc "$OUT/obj/app.o")
 for f in engine mj gui devices; do
   $CXX "${FLAGS[@]}" -c "$ROOT/src/$f.cpp" -o "$OUT/obj/$f.o"
@@ -54,7 +54,7 @@ done
 mapfile -t LIBS < <(find "$B" -name '*.a' ! -name '*.dll.a' | sort)
 $CXX -municode -mconsole -static "$OUT/obj/mj.o" "$OUT/obj/engine.o" "$OUT/obj/gui.o" "$OUT/obj/devices.o" "$OUT/obj/app.o" \
   -Wl,--start-group "${LIBS[@]}" -Wl,--end-group "$DEPS/lib/libvulkan-delay.a" \
-  -lmf -lmfplat -lmfreadwrite -lmfuuid -lcomctl32 -lcomdlg32 -lgdi32 -ladvapi32 -lshell32 -lole32 -luuid -lwinhttp -lcrypt32 -lbcrypt -lws2_32 \
+  -ldxguid -lcomctl32 -lcomdlg32 -lgdi32 -ladvapi32 -lshell32 -lole32 -luuid -lwinhttp -lcrypt32 -lbcrypt -lws2_32 \
   -o "$OUT/TermChat.exe" -s
 
 rm -f -- "$OUT/TermChat-windows-x64.zip"
