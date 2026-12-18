@@ -60,6 +60,11 @@ Modifier `VERSION` (ex. `1.0.1`) et pousser sur `main` : GitHub Actions compile 
 `./build.sh` sur Ubuntu 24.04 (paquets listés en tête du script).
 
 
+## 2.6.0 — version Kali Linux, mise à jour complète ou exécutable seul
+
+- **Windows** : deux boutons de mise à jour, *Mise à jour complète* (paquet `TermChat-windows-x64.zip` : exécutable + fichiers) et *Exécutable seulement* (`TermChat.exe`). Empreinte SHA-256 vérifiée dans les deux cas.
+- **Kali Linux (mode root)** : `TermChat-linux-x64.zip` = exécutable `mj` + `install.sh` + fonction shell + documentation. Installation : `sudo ./install.sh`, puis `mj --config`. Le service qui garde le modèle écoute sur `/run/termchat.sock` (root uniquement). Mises à jour : `mj --maj` (complète) ou `mj --maj-exe` (exécutable seul). Voir `linux/` pour les sources.
+
 ## 2.5.0 — dépôt public, thème, aide intégrée
 
 - Dépôt public : la mise à jour n'a plus besoin de jeton GitHub (le champ a disparu).

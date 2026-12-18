@@ -12,9 +12,10 @@ namespace tc { namespace upd {
 
 const wchar_t * const HOST = L"api.github.com";
 const wchar_t * const LATEST = L"/repos/agentia-GIT/TermChat/releases/latest";
-const char * const ASSET = "TermChat.exe";
+const char * const ASSET = "TermChat.exe";                 // exécutable seul
+const char * const ASSET_FULL = "TermChat-windows-x64.zip";  // paquet complet (exécutable + fichiers)
 
-struct Release { std::string version, url, sha256; };
+struct Release { std::string version, url, sha256, fullUrl, fullSha256; };
 
 // --------------------------------------------- jeton (chiffré par Windows) ----
 inline bool saveToken(const std::string & token) {
@@ -99,10 +100,13 @@ inline bool check(Release & r, std::string & message) {
     if (!tag.empty() && tag[0] == 'v') tag.erase(0, 1);
     if (!newer(tag, VERSION)) { message = std::string("TermChat est à jour (version ") + VERSION + ")."; return true; }
     for (auto & a : j.at("assets")) {
-        if (a.value("name", "") != ASSET) continue;
+        std::string name = a.value("name", "");
+        std::string digest = a.contains("digest") && a["digest"].is_string() ? a["digest"].get<std::string>() : "";
+        if (name == ASSET) { r.url = a.at("url").get<std::string>(); r.sha256 = digest; }
+        else if (name == ASSET_FULL) { r.fullUrl = a.at("url").get<std::string>(); r.fullSha256 = digest; }
+    }
+    if (!r.url.empty()) {
         r.version = tag;
-        r.url = a.at("url").get<std::string>();
-        if (a.contains("digest") && a["digest"].is_string()) r.sha256 = a["digest"].get<std::string>();
         message = "Version " + tag + " disponible.";
         return true;
     }
@@ -137,16 +141,33 @@ inline void stopService() {
     Sleep(1000);
 }
 
-// Télécharge, vérifie l'empreinte puis remplace l'exécutable (retour arrière si échec).
-inline bool install(const Release & r, std::string & message) {
+// Télécharge un fichier de la release et vérifie son empreinte SHA-256.
+inline bool download(const std::string & url, const std::string & sha, std::string & data, std::string & message) {
     const std::string prefix = "https://api.github.com/";
-    if (r.url.compare(0, prefix.size(), prefix) != 0) { message = "Adresse de téléchargement inattendue."; return false; }
-    std::string exe;
-    int code = httpGet(HOST, widen(r.url.substr(prefix.size() - 1)), "", L"application/octet-stream", exe, 512u << 20);
+    if (url.compare(0, prefix.size(), prefix) != 0) { message = "Adresse de téléchargement inattendue."; return false; }
+    int code = httpGet(HOST, widen(url.substr(prefix.size() - 1)), "", L"application/octet-stream", data, 512u << 20);
     if (code != 200) { message = "Téléchargement impossible (code " + std::to_string(code) + ")."; return false; }
-    if (r.sha256.empty() || sha256(exe) != r.sha256 || exe.compare(0, 2, "MZ") != 0) {
-        message = "Empreinte SHA-256 absente ou incorrecte : mise à jour annulée."; return false;
-    }
+    if (sha.empty() || sha256(data) != sha) { message = "Empreinte SHA-256 absente ou incorrecte : mise à jour annulée."; return false; }
+    return true;
+}
+
+// Décompresse un zip avec tar.exe (fourni par Windows 10 et 11) dans un dossier vide.
+inline bool unzipTo(const std::wstring & zip, const std::wstring & dir) {
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    std::wstring tar = std::wstring(sys) + L"\\tar.exe", cmd = L"\"" + tar + L"\" -xf \"" + zip + L"\" -C \"" + dir + L"\"";
+    STARTUPINFOW si = {}; si.cb = sizeof si;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(tar.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return false;
+    WaitForSingleObject(pi.hProcess, 120000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return code == 0;
+}
+
+// Remplace l'exécutable en cours (retour arrière si échec).
+inline bool replaceSelf(const std::string & exe, std::string & message) {
     std::wstring self = exePath(), fresh = self + L".new", old = self + L".old";
     if (!writeFile(fresh, exe)) { message = "Écriture impossible dans le dossier de TermChat."; return false; }
     stopService();
@@ -157,7 +178,59 @@ inline bool install(const Release & r, std::string & message) {
         ok = false;
     }
     if (!ok) DeleteFileW(fresh.c_str());
-    message = ok ? "Version " + r.version + " installée." : "Installation échouée : l'ancienne version est conservée.";
+    return ok;
+}
+
+// full = false : seul l'exécutable est remplacé. full = true : tout le paquet (exécutable + fichiers d'accompagnement).
+inline bool install(const Release & r, bool full, std::string & message) {
+    std::string data;
+    if (!full) {
+        if (!download(r.url, r.sha256, data, message)) return false;
+        if (data.compare(0, 2, "MZ") != 0) { message = "Fichier téléchargé invalide."; return false; }
+        bool ok = replaceSelf(data, message);
+        message = ok ? "Exécutable " + r.version + " installé." : "Installation échouée : l'ancienne version est conservée.";
+        return ok;
+    }
+    if (r.fullUrl.empty()) { message = "Cette version ne contient pas de paquet complet."; return false; }
+    if (!download(r.fullUrl, r.fullSha256, data, message)) return false;
+    if (data.compare(0, 2, "PK") != 0) { message = "Paquet téléchargé invalide."; return false; }
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    std::wstring work = std::wstring(tmp) + L"TermChat-maj-" + std::to_wstring(GetCurrentProcessId());
+    CreateDirectoryW(work.c_str(), nullptr);
+    std::wstring dest = work + L"\\fichiers", zip = work + L"\\paquet.zip";
+    CreateDirectoryW(dest.c_str(), nullptr);
+    bool ok = writeFile(zip, data) && unzipTo(zip, dest);
+    std::string exe;
+    ok = ok && readFile(dest + L"\\TermChat.exe", exe, 512u << 20) && exe.compare(0, 2, "MZ") == 0;
+    if (!ok) { message = "Paquet complet illisible : mise à jour annulée."; }
+    else {
+        ok = replaceSelf(exe, message);
+        if (ok) {       // fichiers d'accompagnement (documentation...) à côté de l'exécutable
+            WIN32_FIND_DATAW d;
+            HANDLE f = FindFirstFileW((dest + L"\\*").c_str(), &d);
+            if (f != INVALID_HANDLE_VALUE) {
+                do {
+                    std::wstring n = d.cFileName;
+                    if ((d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || n == L"TermChat.exe") continue;
+                    CopyFileW((dest + L"\\" + n).c_str(), (exeDir() + L"\\" + n).c_str(), FALSE);
+                } while (FindNextFileW(f, &d));
+                FindClose(f);
+            }
+        }
+        message = ok ? "Mise à jour complète " + r.version + " installée." : "Installation échouée : l'ancienne version est conservée.";
+    }
+    // nettoyage du dossier temporaire
+    DeleteFileW(zip.c_str());
+    DeleteFileW((dest + L"\\TermChat.exe").c_str());
+    WIN32_FIND_DATAW d;
+    HANDLE f = FindFirstFileW((dest + L"\\*").c_str(), &d);
+    if (f != INVALID_HANDLE_VALUE) {
+        do if (!(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW((dest + L"\\" + d.cFileName).c_str()); while (FindNextFileW(f, &d));
+        FindClose(f);
+    }
+    RemoveDirectoryW(dest.c_str());
+    RemoveDirectoryW(work.c_str());
     return ok;
 }
 

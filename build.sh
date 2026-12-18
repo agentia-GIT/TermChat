@@ -58,5 +58,6 @@ $CXX -municode -mconsole -static "$OUT/obj/mj.o" "$OUT/obj/engine.o" "$OUT/obj/g
   -o "$OUT/TermChat.exe" -s
 
 rm -f -- "$OUT/TermChat-windows-x64.zip"
-(cd "$OUT" && zip -q -9 TermChat-windows-x64.zip TermChat.exe)
+cp "$ROOT/README.md" "$OUT/LISEZMOI.txt"
+(cd "$OUT" && zip -q -9 TermChat-windows-x64.zip TermChat.exe LISEZMOI.txt)
 echo "Exécutable : $OUT/TermChat.exe (version $VERSION)"

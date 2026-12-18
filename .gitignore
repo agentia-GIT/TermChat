@@ -1,2 +1,3 @@
 build/
 *.gguf
+build-linux/

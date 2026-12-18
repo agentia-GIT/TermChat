@@ -18,7 +18,7 @@ std::wstring g_exe;      // chemin au démarrage : une mise à jour renomme le f
 
 enum { ID_MODEL = 100, ID_BROWSE, ID_GPU, ID_CTX, ID_MAX, ID_TEMP, ID_KEEP, ID_SYSTEM, ID_SAVE, ID_UNLOAD,
        ID_LOG, ID_INPUT, ID_SEND, ID_STOP, ID_CLEAR,
-       ID_MEM, ID_FORGET, ID_UPDATE, ID_THEME, ID_CMDS, ID_AUTO, ID_GO, ID_WEB, ID_NOGUARD, ID_PRELOAD,
+       ID_MEM, ID_FORGET, ID_UPDATE, ID_UPDATE_EXE, ID_THEME, ID_CMDS, ID_AUTO, ID_GO, ID_WEB, ID_NOGUARD, ID_PRELOAD,
        ID_VOICE, ID_MIC, ID_SVC, ID_KILL, ID_OPTIMIZE };
 const UINT WM_FRAME = WM_APP + 1, WM_FINISHED = WM_APP + 2, WM_UPDATE = WM_APP + 3, WM_VOICE = WM_APP + 4,
            WM_SERVICE = WM_APP + 5;
@@ -357,32 +357,36 @@ void killAll() {
     refreshService();
 }
 
-struct UpdateJob { bool install; upd::Release release; std::string message; bool ok = false; };
+bool g_updFull = true;      // mode choisi pour la mise à jour en cours
+struct UpdateJob { bool install; bool full; upd::Release release; std::string message; bool ok = false; };
 
 DWORD WINAPI updateWorker(void * p) {
     UpdateJob * j = (UpdateJob *) p;
     try {
-        if (j->install) j->ok = upd::install(j->release, j->message);
+        if (j->install) j->ok = upd::install(j->release, j->full, j->message);
         else j->ok = upd::check(j->release, j->message);
     } catch (const std::exception & e) { j->ok = false; j->message = e.what(); }
     PostMessageW(g_win, WM_UPDATE, 0, (LPARAM) j);
     return 0;
 }
 void startUpdate(bool install, const upd::Release & r = {}) {
+    EnableWindow(item(ID_UPDATE_EXE), FALSE);
     g_updating = true;
     refreshButtons();
     EnableWindow(item(ID_UPDATE), FALSE);
     status(install ? "Téléchargement et installation..." : "Recherche d'une mise à jour...");
-    CloseHandle(CreateThread(nullptr, 0, updateWorker, new UpdateJob{install, r, ""}, 0, nullptr));
+    CloseHandle(CreateThread(nullptr, 0, updateWorker, new UpdateJob{install, g_updFull, r, ""}, 0, nullptr));
 }
-void checkUpdate() {
+void checkUpdate(bool full) {
     if (g_busy || g_updating) return;
+    g_updFull = full;
     startUpdate(false);
 }
 void updateDone(UpdateJob * j) {
     g_updating = false;
     refreshButtons();
     EnableWindow(item(ID_UPDATE), TRUE);
+    EnableWindow(item(ID_UPDATE_EXE), TRUE);
     status(j->message);
     if (!j->ok) {
         MessageBoxW(g_win, widen(j->message).c_str(), L"TermChat - mise à jour", MB_ICONWARNING);
@@ -391,7 +395,8 @@ void updateDone(UpdateJob * j) {
         upd::restart(g_exe);
         DestroyWindow(g_win);
     } else if (!j->release.version.empty()) {
-        std::wstring q = L"La version " + widen(j->release.version) + L" est disponible (installée : " + widen(VERSION) + L").\nL'installer maintenant ?";
+        std::wstring q = L"La version " + widen(j->release.version) + L" est disponible (installée : " + widen(VERSION) + L").\n" +
+                         (g_updFull ? L"Installer la mise à jour complète (exécutable + fichiers) ?" : L"Installer l'exécutable seulement ?");
         if (MessageBoxW(g_win, q.c_str(), L"TermChat - mise à jour", MB_YESNO | MB_ICONQUESTION) == IDYES)
             startUpdate(true, j->release);
     }
@@ -519,10 +524,11 @@ void layout() {
     top = y; cy = y + pad;
     label(x0, cy, S(300), L"Mises à jour", 1);
     cy += S(28);
-    label(x0, cy, iw, L"Cherche sur GitHub une nouvelle version de TermChat (dépôt public, aucun identifiant nécessaire) et l'installe.", 2, S(40));
-    cy += S(44);
+    label(x0, cy, iw, L"Cherche sur GitHub une nouvelle version de TermChat (dépôt public, aucun identifiant nécessaire). « Complète » remplace l'exécutable et ajoute les fichiers du paquet ; « Exécutable seulement » ne remplace que le programme.", 2, S(58));
+    cy += S(62);
     const int upW = S(180);
     place(ID_UPDATE, x0, cy, upW, FH);
+    place(ID_UPDATE_EXE, x0 + upW + gap, cy, upW, FH);
     cy += FH + pad;
     g_cards.push_back({rx, top, W - m, cy});
     const int rightBottom = cy;
@@ -592,7 +598,8 @@ void makeTips() {
         {ID_GO, L"Installe la commande mj si ce n'est pas déjà fait, puis ouvre directement la console. Tapez-y « mj » suivi de votre demande."},
         {ID_THEME, L"Bascule l'apparence de la fenêtre entre le mode sombre et le mode clair. Le choix est conservé."},
         {ID_CMDS, L"Affiche la liste des commandes de base de mj, avec une phrase qui explique ce que fait chacune."},
-        {ID_UPDATE, L"Vérifie si une version plus récente de TermChat existe sur GitHub et propose de l'installer."},
+        {ID_UPDATE, L"Mise à jour totale : télécharge le paquet complet de la dernière version (exécutable et fichiers d'accompagnement) et l'installe."},
+        {ID_UPDATE_EXE, L"Mise à jour légère : ne remplace que l'exécutable TermChat.exe par celui de la dernière version. Vos réglages sont conservés."},
         {ID_SVC, L"Démarre ou arrête le service mj en arrière-plan. Démarré, il garde le modèle chargé pour répondre vite ; arrêté, la mémoire est libérée."},
         {ID_KILL, L"Termine tous les autres processus mj.exe et TermChat.exe de votre session. À utiliser si mj se bloque (message « tube détenu par un autre programme »)."},
         {ID_LOG, L"Conversation de test : sert uniquement à vérifier que le modèle répond. Aucune commande n'est exécutée ici."},
@@ -703,7 +710,8 @@ void create() {
     addButton(L"Go mj", ID_GO);
     addButton(L"Commandes mj", ID_CMDS);
     addButton(g_t.dark ? L"Mode clair" : L"Mode sombre", ID_THEME);
-    addButton(L"Vérifier / Mettre à jour", ID_UPDATE);
+    addButton(L"Mise à jour complète", ID_UPDATE);
+    addButton(L"Exécutable seulement", ID_UPDATE_EXE);
     addButton(L"Démarrer le service", ID_SVC);
     addButton(L"Fermer tous les mj.exe", ID_KILL);
 
@@ -814,7 +822,8 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 case ID_GO: goMj(); break;
                 case ID_FORGET: saveMemory({}, 0); status("Mémoire de conversation effacée."); break;
-                case ID_UPDATE: checkUpdate(); break;
+                case ID_UPDATE: checkUpdate(true); break;
+                case ID_UPDATE_EXE: checkUpdate(false); break;
                 case ID_THEME: toggleTheme(); break;
                 case ID_CMDS: showCommands(); break;
                 case ID_SVC: toggleService(); break;

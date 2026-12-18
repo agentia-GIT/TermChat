@@ -22,10 +22,11 @@ jobs:
       - if: steps.v.outputs.new == 'true'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq g++-mingw-w64-x86-64-posix cmake ninja-build glslc libvulkan-dev spirv-headers zip
+          sudo apt-get install -y -qq g++-mingw-w64-x86-64-posix cmake ninja-build glslc libvulkan-dev spirv-headers zip build-essential
           ./build.sh
+          ./linux/build.sh
       - if: steps.v.outputs.new == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.v.outputs.tag }}
-        run: gh release create "$TAG" build/TermChat.exe build/TermChat-windows-x64.zip --target "$GITHUB_SHA" --title "TermChat $TAG" --generate-notes
+        run: gh release create "$TAG" build/TermChat.exe build/TermChat-windows-x64.zip build-linux/mj-linux-x64 build-linux/TermChat-linux-x64.zip --target "$GITHUB_SHA" --title "TermChat $TAG" --generate-notes

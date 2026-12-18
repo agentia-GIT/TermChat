@@ -1,0 +1,27 @@
+TermChat pour Kali Linux (mode root)
+====================================
+
+mj est un assistant en console : tapez  mj  suivi d'une phrase, il comprend la demande et exécute la
+commande ou l'action (commande bash, application, recherche web, réponse).
+Le service qui garde le modèle en mémoire n'écoute que sur /run/termchat.sock, réservé à root.
+
+Installation
+  1. Décompressez le zip, puis :  sudo ./install.sh
+  2. Ouvrez un nouveau terminal.
+  3. mj --config        choisir le fichier modèle (.gguf), puis  mj --optimiser  pour régler selon la machine.
+  4. mj quelle heure est-il   /   mj va dans documents   /   mj ouvre firefox
+
+Commandes
+  mj <phrase>      exécute la demande
+  mj               conversation (exit pour quitter)
+  mj --config      menu de réglages        mj --optimiser   réglage automatique
+  mj --oubli       efface la mémoire       mj --status      état du modèle
+  mj --stop        décharge le modèle      mj --base        demandes apprises
+  mj --faux        oublie la dernière demande apprise
+  mj --maj         mise à jour complète (programme + fichiers) depuis GitHub
+  mj --maj-exe     mise à jour de l'exécutable seulement
+  mj --version     version
+
+Sécurité : par défaut, seules les commandes sans risque (ls, pwd, date...) s'exécutent seules ;
+les autres demandent une confirmation. "Sans garde-fou" se règle dans mj --config.
+Réglages et mémoire : /root/.config/termchat
