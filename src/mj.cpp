@@ -217,7 +217,13 @@ void answerFromDocs(const std::string & question, const std::string & subject) {
     std::string extracts, sources, text;
     info("Recherche dans la documentation Microsoft : " + subject + "...\n");
     if (!docExtracts(subject, extracts, sources)) {
-        print("Rien trouvé dans la documentation Microsoft. Essayez : mj cherche sur internet " + subject + "\n");
+        std::string direct;
+        ask("DIRECT", {{"user", question}}, [&](char t, const std::string & x) {
+            if (t == 'T') direct += sanitize(x);
+            else if (t == 'E') info("TermChat : " + x + "\n");
+            return true;
+        });
+        print(direct + "\n");
         return;
     }
     ask("RESUME", {{"user", "Question : " + question + "\n\nExtraits :\n" + extracts}}, [&](char t, const std::string & s) {
@@ -253,7 +259,13 @@ int execute(Command cmd, const Config & c, bool fromPipe, bool interactive, cons
         info("(commande non exécutée : entrée ou sortie redirigée)\n");
         return 0;
     }
-    if (!cmd.powershell) cmd.text = withDriveSwitch(cmd.text);
+    if (!cmd.powershell) {
+        // "date" et "time" seuls attendent une saisie : on demande l'affichage uniquement
+        std::string l = lower(cmd.text);
+        while (!l.empty() && isspace((unsigned char) l.back())) l.pop_back();
+        if (l == "date" || l == "time") cmd.text = l + " /t";
+        cmd.text = withDriveSwitch(cmd.text);
+    }
     Risk level = risk(cmd);
     bool shown = false;
     if (!c.no_guard && (level != Risk::Safe || !autoRun)) {

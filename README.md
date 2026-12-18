@@ -60,6 +60,10 @@ Modifier `VERSION` (ex. `1.0.1`) et pousser sur `main` : GitHub Actions compile 
 `./build.sh` sur Ubuntu 24.04 (paquets listés en tête du script).
 
 
+## 2.4.1 — l’assistant répond lui-même
+
+Le modèle répond directement aux questions générales et exécute les commandes locales (heure, date, dossiers) ; la recherche web ou la documentation Microsoft n’est utilisée que si vous la demandez, avec repli sur une réponse directe. `date` et `time` ne bloquent plus la console.
+
 ## 2.4.0 — assistant en console, sections claires, infobulles
 
 TermChat est un **assistant en console** : on tape `mj` suivi d'une phrase, il comprend la demande et **exécute la commande ou l'action** (application, commande locale, web).
