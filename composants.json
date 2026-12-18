@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "application": "TermChat",
+  "note": "Liste des composants tiers de TermChat (Windows et Linux). A COMPLETER à chaque ajout de fonctionnalité ou de dépendance. Le premier composant (llama.cpp) doit toujours correspondre à build-tools/LLAMA_TAG (vérifié par la release).",
+  "composants": [
+    {
+      "nom": "llama.cpp (moteur d'inférence, ggml inclus)",
+      "fournisseur": "ggml-org/llama.cpp",
+      "depot": "https://github.com/ggml-org/llama.cpp",
+      "version_integree": "b13264",
+      "mode": "intégré à l'exécutable (liaison statique)",
+      "licence": "MIT (LICENSE-llama.cpp.txt)",
+      "plateformes": ["windows", "linux"],
+      "mise_a_jour": "Surveillé chaque semaine par le workflow « composants » : test de compilation Windows + Linux avant toute intégration."
+    },
+    {
+      "nom": "nlohmann/json",
+      "fournisseur": "nlohmann",
+      "version_integree": "celle fournie avec llama.cpp",
+      "mode": "intégré (en-tête)",
+      "licence": "MIT",
+      "plateformes": ["windows", "linux"]
+    },
+    {
+      "nom": "Vulkan (accélération carte graphique)",
+      "fournisseur": "pilote graphique de l'utilisateur (NVIDIA, AMD, Intel)",
+      "mode": "dynamique : vulkan-1.dll chargée seulement si présente",
+      "plateformes": ["windows"],
+      "mise_a_jour": "Mise à jour du pilote graphique par l'utilisateur."
+    },
+    {
+      "nom": "tar.exe, PowerShell 5.1 (System.Speech), WinHTTP",
+      "fournisseur": "Microsoft (Windows 10 / 11)",
+      "mode": "composants système",
+      "plateformes": ["windows"],
+      "mise_a_jour": "Windows Update."
+    },
+    {
+      "nom": "curl, unzip, sha256sum, man-db, xdg-utils, bash",
+      "fournisseur": "paquets Kali / Debian",
+      "mode": "outils système appelés par mj",
+      "plateformes": ["linux"],
+      "mise_a_jour": "apt update && apt upgrade"
+    }
+  ],
+  "fichiers_obsoletes_windows": ["ggml*.dll", "libllama*.dll", "libstdc++-6.dll", "libgcc_s_seh-1.dll", "libwinpthread-1.dll", "install.cmd"],
+  "paquet_windows": ["TermChat.exe", "LISEZMOI.txt", "LICENSE-llama.cpp.txt", "composants.json"],
+  "paquet_linux": ["mj", "install.sh", "termchat.sh", "LISEZMOI.txt", "LICENSE-llama.cpp.txt", "composants.json"]
+}

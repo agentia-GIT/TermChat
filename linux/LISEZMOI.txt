@@ -20,6 +20,7 @@ Commandes
   mj --faux        oublie la dernière demande apprise
   mj --maj         mise à jour complète (programme + fichiers) depuis GitHub
   mj --maj-exe     mise à jour de l'exécutable seulement
+  mj --composants  compare le moteur intégré (llama.cpp) à la dernière version du fournisseur
   mj --version     version
 
 Sécurité : par défaut, seules les commandes sans risque (ls, pwd, date...) s'exécutent seules ;

@@ -14,7 +14,9 @@ namespace {
 const char * const REPO_API = "https://api.github.com/repos/agentia-GIT/TermChat/releases/latest";
 const char * const ASSET_EXE = "mj-linux-x64";                 // exécutable seul
 const char * const ASSET_FULL = "TermChat-linux-x64.zip";      // paquet complet
-const char * const INSTALL_DIR = "/opt/termchat";
+#ifndef TC_LLAMA_TAG
+#define TC_LLAMA_TAG "inconnue"
+#endif
 
 // ------------------------------------------------------------- sortie ----
 void print(const std::string & s) { fwrite(s.data(), 1, s.size(), stdout); fflush(stdout); }
@@ -617,6 +619,7 @@ void help() {
         "  mj --faux          oublier la dernière demande apprise\n"
         "  mj --maj           mise à jour complète (programme + fichiers)\n"
         "  mj --maj-exe       mise à jour de l'exécutable seulement\n"
+        "  mj --composants    compare le moteur llama.cpp intégré à la dernière version du fournisseur\n"
         "  mj --version       version installée\n"
         "  mj --help          cette aide\n\n"
         "Mettez la phrase entre guillemets si elle contient  | & < > ; $\n");
@@ -707,6 +710,22 @@ bool newer(const std::string & a, const std::string & b) {
     return std::lexicographical_compare(y, y + 3, x, x + 3);
 }
 
+// Compare les composants tiers intégrés (voir composants.json) à la dernière version de leur fournisseur.
+std::string componentsReport() {
+    std::string mine = TC_LLAMA_TAG, line = "Composant llama.cpp (moteur) : " + mine + " intégré. ", body;
+    if (!which("curl") || runArgs({"curl", "-fsSL", "--max-time", "20", "-H", "Accept: application/vnd.github+json",
+                                   "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"}, &body) != 0)
+        return line + "Version du fournisseur : non vérifiable pour l'instant.";
+    auto j = nlohmann::json::parse(body, nullptr, false);
+    if (!j.is_object() || !j.contains("tag_name") || !j["tag_name"].is_string()) return line + "Réponse du fournisseur inattendue.";
+    std::string up = j["tag_name"].get<std::string>();
+    if (up == mine) return line + "C'est la dernière version du fournisseur.";
+    int a = atoi(mine.c_str() + (mine.size() && mine[0] == 'b')), b = atoi(up.c_str() + (up.size() && up[0] == 'b'));
+    if (b > a) return line + "Le fournisseur propose " + up + " : elle sera intégrée dans une prochaine version de TermChat, "
+                       "après un test de compilation Windows et Linux (le moteur est dans l'exécutable).";
+    return line + "Le fournisseur indique " + up + ".";
+}
+
 bool checkRelease(Release & r, std::string & message) {
     if (!which("curl")) { message = "curl est nécessaire pour la mise à jour (apt install curl)."; return false; }
     std::string body;
@@ -750,6 +769,7 @@ int update(bool full) {
     Release r;
     if (!checkRelease(r, message)) { print("TermChat : " + message + "\n"); return 1; }
     print(message + "\n");
+    if (full) print(componentsReport() + "\n");
     if (r.version.empty()) return 0;
     stopQuiet();                                      // libère le modèle et l'exécutable
     if (!full) {
@@ -821,6 +841,7 @@ int main(int argc, char ** argv) {
     if (args == "--status") return control('I');
     if (args == "--maj") return update(true);
     if (args == "--maj-exe") return update(false);
+    if (args == "--composants") { print(componentsReport() + "\n"); return 0; }
     if (args == "--preload") { preloadModel(); return 0; }
     if (args == "--base") { std::string d; readFile(basePath(), d, 4u << 20); print(d.empty() ? "{}\n" : d); return 0; }
     if (args == "--faux" || args.compare(0, 7, "--faux ") == 0) {

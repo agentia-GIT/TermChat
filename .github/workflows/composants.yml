@@ -1,0 +1,48 @@
+# Chaque semaine : cherche une version plus récente du moteur llama.cpp, vérifie qu'elle compile avec TermChat
+# (Windows + Linux) puis signale le résultat dans une « issue ». Rien n'est publié automatiquement.
+name: composants
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: write
+jobs:
+  verifier:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          cur="$(tr -d ' \r\n' < build-tools/LLAMA_TAG)"
+          new="$(gh api repos/ggml-org/llama.cpp/releases/latest --jq .tag_name)"
+          echo "cur=$cur" >> "$GITHUB_OUTPUT"; echo "new=$new" >> "$GITHUB_OUTPUT"
+          if [ "${new#b}" -gt "${cur#b}" ]; then echo "plus_recent=true" >> "$GITHUB_OUTPUT"; else echo "plus_recent=false" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.v.outputs.plus_recent == 'true'
+        name: Compiler Windows et Linux avec la nouvelle version
+        id: build
+        continue-on-error: true
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-mingw-w64-x86-64-posix cmake ninja-build glslc libvulkan-dev spirv-headers zip build-essential
+          echo "${{ steps.v.outputs.new }}" > build-tools/LLAMA_TAG
+          jq --arg t "${{ steps.v.outputs.new }}" '.composants[0].version_integree = $t' composants.json > composants.tmp && mv composants.tmp composants.json
+          OUT="$PWD/build-test" ./build.sh
+          OUT="$PWD/build-linux-test" ./linux/build.sh
+      - if: steps.v.outputs.plus_recent == 'true' && steps.build.outcome == 'success'
+        name: Proposer la mise à jour
+        run: |
+          b="maj-llama-${{ steps.v.outputs.new }}"
+          git config user.name "github-actions"; git config user.email "actions@users.noreply.github.com"
+          git checkout -b "$b"
+          git add build-tools/LLAMA_TAG composants.json
+          git commit -m "llama.cpp ${{ steps.v.outputs.new }} : compile sous Windows et Linux"
+          git push origin "$b"
+          gh issue create --title "llama.cpp ${{ steps.v.outputs.new }} compile avec TermChat" --body "La version ${{ steps.v.outputs.new }} (actuelle : ${{ steps.v.outputs.cur }}) compile pour Windows et Linux. Elle n'a PAS été testée avec un vrai modèle. Branche : \`$b\`. Pour l'intégrer : tester, fusionner dans main puis augmenter VERSION."
+      - if: steps.v.outputs.plus_recent == 'true' && steps.build.outcome == 'failure'
+        name: Signaler l'incompatibilité
+        run: |
+          gh issue create --title "llama.cpp ${{ steps.v.outputs.new }} ne compile pas avec TermChat" --body "Échec de compilation avec ${{ steps.v.outputs.new }} (actuelle : ${{ steps.v.outputs.cur }}). Voir ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. TermChat reste sur ${{ steps.v.outputs.cur }}."

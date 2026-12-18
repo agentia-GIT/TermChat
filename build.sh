@@ -44,7 +44,7 @@ ninja -C "$B" -j"$JOBS"
 
 CXX=x86_64-w64-mingw32-g++-posix
 FLAGS=(-std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter
-       -D_WIN32_WINNT=0x0A00 -DUNICODE -D_UNICODE "-DTC_VERSION=\"$VERSION\""
+       -D_WIN32_WINNT=0x0A00 -DUNICODE -D_UNICODE "-DTC_VERSION=\"$VERSION\"" "-DTC_LLAMA_TAG=\"$TAG\""
        -isystem "$LLAMA/include" -isystem "$LLAMA/ggml/include" -isystem "$LLAMA/common" -isystem "$LLAMA/vendor")
 (cd "$ROOT/src" && x86_64-w64-mingw32-windres app.rc "$OUT/obj/app.o")
 for f in engine mj gui devices; do
@@ -59,5 +59,7 @@ $CXX -municode -mconsole -static "$OUT/obj/mj.o" "$OUT/obj/engine.o" "$OUT/obj/g
 
 rm -f -- "$OUT/TermChat-windows-x64.zip"
 cp "$ROOT/README.md" "$OUT/LISEZMOI.txt"
-(cd "$OUT" && zip -q -9 TermChat-windows-x64.zip TermChat.exe LISEZMOI.txt)
+cp "$LLAMA/LICENSE" "$OUT/LICENSE-llama.cpp.txt"
+cp "$ROOT/composants.json" "$OUT/composants.json"
+(cd "$OUT" && zip -q -9 TermChat-windows-x64.zip TermChat.exe LISEZMOI.txt LICENSE-llama.cpp.txt composants.json)
 echo "Exécutable : $OUT/TermChat.exe (version $VERSION)"

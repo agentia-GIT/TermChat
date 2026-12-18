@@ -15,6 +15,10 @@ const wchar_t * const LATEST = L"/repos/agentia-GIT/TermChat/releases/latest";
 const char * const ASSET = "TermChat.exe";                 // exécutable seul
 const char * const ASSET_FULL = "TermChat-windows-x64.zip";  // paquet complet (exécutable + fichiers)
 
+#ifndef TC_LLAMA_TAG
+#define TC_LLAMA_TAG "inconnue"
+#endif
+
 struct Release { std::string version, url, sha256, fullUrl, fullSha256; };
 
 // --------------------------------------------- jeton (chiffré par Windows) ----
@@ -181,6 +185,34 @@ inline bool replaceSelf(const std::string & exe, std::string & message) {
     return ok;
 }
 
+// Compare les composants tiers intégrés (voir composants.json) à la dernière version de leur fournisseur.
+inline std::string componentsReport() {
+    std::string body;
+    int code = httpGet(HOST, L"/repos/ggml-org/llama.cpp/releases/latest", "", L"application/vnd.github+json", body, 4u << 20);
+    std::string mine = TC_LLAMA_TAG, line = "Composant llama.cpp (moteur) : " + mine + " intégré. ";
+    if (code != 200) return line + "Version du fournisseur : non vérifiable pour l'instant.";
+    auto j = nlohmann::json::parse(body, nullptr, false);
+    if (!j.is_object() || !j.contains("tag_name") || !j["tag_name"].is_string()) return line + "Réponse du fournisseur inattendue.";
+    std::string up = j["tag_name"].get<std::string>();
+    if (up == mine) return line + "C'est la dernière version du fournisseur.";
+    int a = atoi(mine.c_str() + (mine.size() && mine[0] == 'b')), b = atoi(up.c_str() + (up.size() && up[0] == 'b'));
+    if (b > a) return line + "Le fournisseur propose " + up + " : elle sera intégrée dans une prochaine version de TermChat, "
+                       "après un test de compilation Windows et Linux (le moteur est dans l'exécutable).";
+    return line + "Le fournisseur indique " + up + ".";
+}
+
+// Fichiers des anciennes versions 1.x (DLL du moteur), désormais inutiles : le moteur est dans l'exécutable.
+inline void removeObsolete(const std::wstring & dir) {
+    for (const wchar_t * pattern : {L"ggml*.dll", L"libllama*.dll", L"libstdc++-6.dll", L"libgcc_s_seh-1.dll",
+                                    L"libwinpthread-1.dll", L"install.cmd"}) {
+        WIN32_FIND_DATAW d;
+        HANDLE f = FindFirstFileW((dir + L"\\" + pattern).c_str(), &d);
+        if (f == INVALID_HANDLE_VALUE) continue;
+        do DeleteFileW((dir + L"\\" + d.cFileName).c_str()); while (FindNextFileW(f, &d));
+        FindClose(f);
+    }
+}
+
 // full = false : seul l'exécutable est remplacé. full = true : tout le paquet (exécutable + fichiers d'accompagnement).
 inline bool install(const Release & r, bool full, std::string & message) {
     std::string data;
@@ -206,6 +238,7 @@ inline bool install(const Release & r, bool full, std::string & message) {
     if (!ok) { message = "Paquet complet illisible : mise à jour annulée."; }
     else {
         ok = replaceSelf(exe, message);
+        if (ok) removeObsolete(exeDir());
         if (ok) {       // fichiers d'accompagnement (documentation...) à côté de l'exécutable
             WIN32_FIND_DATAW d;
             HANDLE f = FindFirstFileW((dest + L"\\*").c_str(), &d);

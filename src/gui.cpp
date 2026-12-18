@@ -364,7 +364,10 @@ DWORD WINAPI updateWorker(void * p) {
     UpdateJob * j = (UpdateJob *) p;
     try {
         if (j->install) j->ok = upd::install(j->release, j->full, j->message);
-        else j->ok = upd::check(j->release, j->message);
+        else {
+            j->ok = upd::check(j->release, j->message);
+            if (j->ok && j->full) j->message += "\n" + upd::componentsReport();
+        }
     } catch (const std::exception & e) { j->ok = false; j->message = e.what(); }
     PostMessageW(g_win, WM_UPDATE, 0, (LPARAM) j);
     return 0;
@@ -394,8 +397,10 @@ void updateDone(UpdateJob * j) {
         MessageBoxW(g_win, L"Mise à jour installée. TermChat va redémarrer.", L"TermChat", MB_ICONINFORMATION);
         upd::restart(g_exe);
         DestroyWindow(g_win);
-    } else if (!j->release.version.empty()) {
-        std::wstring q = L"La version " + widen(j->release.version) + L" est disponible (installée : " + widen(VERSION) + L").\n" +
+    } else if (j->release.version.empty()) {
+        if (j->full) MessageBoxW(g_win, widen(j->message).c_str(), L"TermChat - mise à jour", MB_ICONINFORMATION);
+    } else {
+        std::wstring q = widen(j->message) + L"\n(version installée : " + widen(VERSION) + L")\n\n" +
                          (g_updFull ? L"Installer la mise à jour complète (exécutable + fichiers) ?" : L"Installer l'exécutable seulement ?");
         if (MessageBoxW(g_win, q.c_str(), L"TermChat - mise à jour", MB_YESNO | MB_ICONQUESTION) == IDYES)
             startUpdate(true, j->release);
@@ -598,7 +603,7 @@ void makeTips() {
         {ID_GO, L"Installe la commande mj si ce n'est pas déjà fait, puis ouvre directement la console. Tapez-y « mj » suivi de votre demande."},
         {ID_THEME, L"Bascule l'apparence de la fenêtre entre le mode sombre et le mode clair. Le choix est conservé."},
         {ID_CMDS, L"Affiche la liste des commandes de base de mj, avec une phrase qui explique ce que fait chacune."},
-        {ID_UPDATE, L"Mise à jour totale : télécharge le paquet complet de la dernière version (exécutable et fichiers d'accompagnement) et l'installe."},
+        {ID_UPDATE, L"Mise à jour totale : télécharge le paquet complet de la dernière version (exécutable et fichiers d'accompagnement), supprime les anciens fichiers devenus inutiles et compare les composants tiers (moteur llama.cpp) à la dernière version de leur fournisseur."},
         {ID_UPDATE_EXE, L"Mise à jour légère : ne remplace que l'exécutable TermChat.exe par celui de la dernière version. Vos réglages sont conservés."},
         {ID_SVC, L"Démarre ou arrête le service mj en arrière-plan. Démarré, il garde le modèle chargé pour répondre vite ; arrêté, la mémoire est libérée."},
         {ID_KILL, L"Termine tous les autres processus mj.exe et TermChat.exe de votre session. À utiliser si mj se bloque (message « tube détenu par un autre programme »)."},

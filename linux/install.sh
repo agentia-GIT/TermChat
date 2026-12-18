@@ -13,7 +13,7 @@ mkdir -p "$DEST"
 # arrête l'ancien service pour libérer le modèle
 [ -x "$DEST/mj" ] && "$DEST/mj" --stop >/dev/null 2>&1 || true
 cp "$SRC/mj" "$DEST/mj.new" && chmod 755 "$DEST/mj.new" && mv -f "$DEST/mj.new" "$DEST/mj"
-for f in termchat.sh LISEZMOI.txt install.sh; do [ -f "$SRC/$f" ] && cp -f "$SRC/$f" "$DEST/$f"; done
+for f in termchat.sh LISEZMOI.txt install.sh LICENSE-llama.cpp.txt composants.json; do [ -f "$SRC/$f" ] && cp -f "$SRC/$f" "$DEST/$f"; done
 ln -sf "$DEST/mj" /usr/local/bin/mj
 # fonction shell "mj" : permet à "mj va dans documents" de changer le dossier du terminal (bash et zsh)
 cp -f "$SRC/termchat.sh" /etc/profile.d/termchat.sh
