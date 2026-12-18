@@ -66,6 +66,7 @@ struct Config {
     int   memory       = 10;      // échanges mémorisés d'un appel à l'autre (0 = aucune mémoire)
     int   auto_run     = 1;       // exécute sans demander les commandes sans risque
     int   web          = 1;       // autorise la documentation Microsoft et la recherche dans le navigateur
+    int   theme        = 0;       // 0 = suit Windows, 1 = sombre, 2 = clair
     int   voice        = 0;       // saisie vocale (micro de cet ordinateur)
     std::string system;           // consignes supplémentaires
 };
@@ -111,6 +112,7 @@ inline Config loadConfig() {
         else if (k == "auto_run")     c.auto_run = num(0, 1, c.auto_run);
         else if (k == "web")          c.web = num(0, 1, c.web);
         else if (k == "voice")        c.voice = num(0, 1, c.voice);
+        else if (k == "theme")        c.theme = num(0, 2, c.theme);
         else if (k == "system")       c.system = v;
     }
     return c;
@@ -121,7 +123,7 @@ inline bool saveConfig(const Config & c) {
         "\r\nctx=" + std::to_string(c.ctx) + "\r\nmax_tokens=" + std::to_string(c.max_tokens) +
         "\r\ntemperature=" + std::to_string(c.temperature) + "\r\nkeep=" + std::to_string(c.keep_minutes) +
         "\r\nno_guard=" + std::to_string(c.no_guard) + "\r\npreload=" + std::to_string(c.preload) +
-        "\r\nmemory=" + std::to_string(c.memory) + "\r\nauto_run=" + std::to_string(c.auto_run) + "\r\nweb=" + std::to_string(c.web) + "\r\nvoice=" + std::to_string(c.voice) +
+        "\r\nmemory=" + std::to_string(c.memory) + "\r\nauto_run=" + std::to_string(c.auto_run) + "\r\nweb=" + std::to_string(c.web) + "\r\nvoice=" + std::to_string(c.voice) + "\r\ntheme=" + std::to_string(c.theme) +
         "\r\nsystem=" + c.system + "\r\n";
     HANDLE f = CreateFileW(configPath().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;

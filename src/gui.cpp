@@ -18,7 +18,7 @@ std::wstring g_exe;      // chemin au démarrage : une mise à jour renomme le f
 
 enum { ID_MODEL = 100, ID_BROWSE, ID_GPU, ID_CTX, ID_MAX, ID_TEMP, ID_KEEP, ID_SYSTEM, ID_SAVE, ID_UNLOAD,
        ID_LOG, ID_INPUT, ID_SEND, ID_STOP, ID_CLEAR,
-       ID_MEM, ID_FORGET, ID_TOKEN, ID_UPDATE, ID_AUTO, ID_GO, ID_WEB, ID_NOGUARD, ID_PRELOAD,
+       ID_MEM, ID_FORGET, ID_UPDATE, ID_THEME, ID_CMDS, ID_AUTO, ID_GO, ID_WEB, ID_NOGUARD, ID_PRELOAD,
        ID_VOICE, ID_MIC, ID_SVC, ID_KILL, ID_OPTIMIZE };
 const UINT WM_FRAME = WM_APP + 1, WM_FINISHED = WM_APP + 2, WM_UPDATE = WM_APP + 3, WM_VOICE = WM_APP + 4,
            WM_SERVICE = WM_APP + 5;
@@ -43,10 +43,13 @@ struct Theme {
     COLORREF bg, card, field, border, text, subtle, accent, accentHover, btn, btnHover, danger, green, trackOff;
 };
 Theme g_t;
+int g_themePref = 0;   // 0 = suit Windows, 1 = sombre, 2 = clair
 HBRUSH g_brField;
 HFONT g_font, g_bold, g_title, g_small;
 
 bool systemIsDark() {
+    if (g_themePref == 1) return true;
+    if (g_themePref == 2) return false;
     if (const wchar_t * e = _wgetenv(L"TERMCHAT_THEME")) return wcscmp(e, L"dark") == 0;
     DWORD v = 1, n = sizeof v;
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -62,6 +65,7 @@ void initTheme() {
         g_t = {false, RGB(0xF3, 0xF5, 0xF9), RGB(0xFF, 0xFF, 0xFF), RGB(0xF3, 0xF5, 0xF9), RGB(0xE1, 0xE5, 0xEC), RGB(0x1B, 0x1F, 0x29),
                RGB(0x6B, 0x72, 0x80), RGB(0x2F, 0x6B, 0xFF), RGB(0x1F, 0x5A, 0xEE), RGB(0xE8, 0xEC, 0xF3), RGB(0xDA, 0xE0, 0xEA),
                RGB(0xD6, 0x42, 0x3A), RGB(0x1F, 0x9D, 0x55), RGB(0xC7, 0xCD, 0xD8)};
+    if (g_brField) DeleteObject(g_brField);
     g_brField = CreateSolidBrush(g_t.field);
 }
 HFONT makeFont(int pt, int weight, const wchar_t * face = L"Segoe UI") {
@@ -373,11 +377,6 @@ void startUpdate(bool install, const upd::Release & r = {}) {
 }
 void checkUpdate() {
     if (g_busy || g_updating) return;
-    std::string token = trim(narrow(getText(ID_TOKEN)));
-    if (!token.empty()) {
-        if (!upd::saveToken(token)) { status("Impossible d'enregistrer le jeton."); return; }
-        setText(ID_TOKEN, "");
-    }
     startUpdate(false);
 }
 void updateDone(UpdateJob * j) {
@@ -472,6 +471,7 @@ void layout() {
     // ---------- colonne de gauche : Options
     top = y; cy = y + pad;
     label(x0, cy, S(200), L"Options", 1);
+    place(ID_THEME, m + leftW - pad - S(150), cy - S(4), S(150), S(30));
     cy += S(28);
     label(x0, cy, iw, L"Cochez ce que mj a le droit de faire sans vous redemander.", 2);
     cy += LH + S(6);
@@ -481,9 +481,23 @@ void layout() {
     g_cards.push_back({m, top, m + leftW, cy});
     const int leftBottom = cy;
 
-    // ---------- colonne de droite : Gestion du modèle
+    // ---------- colonne de droite : Console
     x0 = rx + pad; iw = rightW - 2 * pad;
     y = topY; top = y; cy = y + pad;
+    label(x0, cy, S(300), L"Console : votre assistant", 1);
+    cy += S(28);
+    label(x0, cy, iw, L"Dans la console, tapez mj suivi d'une phrase : TermChat la comprend et exécute l'action, sans explication. "
+                      L"Exemples : mj ouvre word, mj va dans mes documents, mj quelle est mon adresse IP. "
+                      L"Go mj installe la commande si besoin puis ouvre la console ; « Commandes mj » liste toutes les commandes.", 2, S(78));
+    cy += S(82);
+    place(ID_GO, x0, cy, S(160), FH);
+    place(ID_CMDS, x0 + S(170), cy, S(190), FH);
+    cy += FH + pad;
+    g_cards.push_back({rx, top, W - m, cy});
+    y = cy + S(12);
+
+    // ---------- colonne de droite : Gestion du modèle
+    top = y; cy = y + pad;
     label(x0, cy, S(300), L"Gestion du modèle", 1);
     cy += S(30);
     struct Row { int id; const wchar_t * text; };
@@ -501,28 +515,14 @@ void layout() {
     g_cards.push_back({rx, top, W - m, cy});
     y = cy + S(12);
 
-    // ---------- colonne de droite : Console
-    top = y; cy = y + pad;
-    label(x0, cy, S(300), L"Console : votre assistant", 1);
-    cy += S(28);
-    label(x0, cy, iw, L"Dans la console, tapez mj suivi d'une phrase : TermChat la comprend et exécute l'action, sans explication. "
-                      L"Exemples : mj ouvre word, mj va dans mes documents, mj quelle est mon adresse IP. "
-                      L"Le bouton installe la commande mj si besoin, puis ouvre la console.", 2, S(78));
-    cy += S(82);
-    place(ID_GO, x0, cy, S(160), FH);
-    cy += FH + pad;
-    g_cards.push_back({rx, top, W - m, cy});
-    y = cy + S(12);
-
     // ---------- colonne de droite : Mises à jour
     top = y; cy = y + pad;
     label(x0, cy, S(300), L"Mises à jour", 1);
     cy += S(28);
-    label(x0, cy, iw, L"Cherche sur GitHub une nouvelle version de TermChat et l'installe. Le jeton GitHub (lecture seule du dépôt privé) se saisit une seule fois.", 2, S(40));
+    label(x0, cy, iw, L"Cherche sur GitHub une nouvelle version de TermChat (dépôt public, aucun identifiant nécessaire) et l'installe.", 2, S(40));
     cy += S(44);
     const int upW = S(180);
-    field(ID_TOKEN, x0, cy, iw - upW - gap);
-    place(ID_UPDATE, x0 + iw - upW, cy, upW, FH);
+    place(ID_UPDATE, x0, cy, upW, FH);
     cy += FH + pad;
     g_cards.push_back({rx, top, W - m, cy});
     const int rightBottom = cy;
@@ -590,7 +590,8 @@ void makeTips() {
         {ID_UNLOAD, L"Retire le modèle de la mémoire pour la libérer. Il sera rechargé automatiquement à la prochaine demande."},
         {ID_FORGET, L"Efface l'historique des échanges que mj garde en mémoire. Utile après un changement de modèle."},
         {ID_GO, L"Installe la commande mj si ce n'est pas déjà fait, puis ouvre directement la console. Tapez-y « mj » suivi de votre demande."},
-        {ID_TOKEN, L"Jeton d'accès GitHub en lecture seule, nécessaire pour télécharger les mises à jour du dépôt privé. À saisir une seule fois : il est ensuite conservé, chiffré, pour votre session Windows."},
+        {ID_THEME, L"Bascule l'apparence de la fenêtre entre le mode sombre et le mode clair. Le choix est conservé."},
+        {ID_CMDS, L"Affiche la liste des commandes de base de mj, avec une phrase qui explique ce que fait chacune."},
         {ID_UPDATE, L"Vérifie si une version plus récente de TermChat existe sur GitHub et propose de l'installer."},
         {ID_SVC, L"Démarre ou arrête le service mj en arrière-plan. Démarré, il garde le modèle chargé pour répondre vite ; arrêté, la mémoire est libérée."},
         {ID_KILL, L"Termine tous les autres processus mj.exe et TermChat.exe de votre session. À utiliser si mj se bloque (message « tube détenu par un autre programme »)."},
@@ -649,6 +650,34 @@ void goMj() {
     else status("Impossible d'ouvrir la console.");
 }
 
+void toggleTheme() {
+    g_themePref = g_t.dark ? 2 : 1;
+    Config c = loadConfig();
+    c.theme = g_themePref;
+    saveConfig(c);
+    initTheme();
+    applyWindowTheme(g_win, false);
+    applyWindowTheme(item(ID_LOG), true);
+    setText(ID_THEME, g_t.dark ? "Mode clair" : "Mode sombre");
+    RedrawWindow(g_win, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
+void showCommands() {
+    MessageBoxW(g_win,
+        L"Tapez ces commandes dans la console (invite de commandes) :\n\n"
+        L"mj <phrase>\n    Exécute votre demande : ouvre une application, lance une commande, répond à une question.\n\n"
+        L"mj\n    Ouvre une conversation continue (tapez exit pour quitter).\n\n"
+        L"mj --voix\n    Vous dictez la demande au micro (option « Saisie vocale » à cocher).\n\n"
+        L"mj --oubli\n    Efface la mémoire de conversation. À faire après un changement de modèle ou si les réponses dérapent.\n\n"
+        L"mj --status\n    Indique quel modèle est chargé en mémoire.\n\n"
+        L"mj --stop\n    Décharge le modèle de la mémoire pour la libérer.\n\n"
+        L"mj --faux\n    Oublie la dernière demande apprise, si mj l'a mal comprise.\n\n"
+        L"mj --base\n    Ouvre la base des demandes apprises (fichier JSON).\n\n"
+        L"mj --config\n    Ouvre cette fenêtre de réglages.\n\n"
+        L"mj --version / mj --help\n    Affiche la version / l'aide.",
+        L"TermChat - commandes de base", MB_OK | MB_ICONINFORMATION);
+}
+
 void create() {
     Config c = loadConfig();
     addEdit(ID_MODEL);
@@ -672,8 +701,8 @@ void create() {
     addButton(L"Décharger le modèle", ID_UNLOAD);
     addButton(L"Effacer la mémoire", ID_FORGET);
     addButton(L"Go mj", ID_GO);
-    addEdit(ID_TOKEN, ES_PASSWORD);
-    SendMessageW(item(ID_TOKEN), 0x1501 /*EM_SETCUEBANNER*/, TRUE, (LPARAM) (upd::hasToken() ? L"jeton enregistré" : L"jeton GitHub"));
+    addButton(L"Commandes mj", ID_CMDS);
+    addButton(g_t.dark ? L"Mode clair" : L"Mode sombre", ID_THEME);
     addButton(L"Vérifier / Mettre à jour", ID_UPDATE);
     addButton(L"Démarrer le service", ID_SVC);
     addButton(L"Fermer tous les mj.exe", ID_KILL);
@@ -786,6 +815,8 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 case ID_GO: goMj(); break;
                 case ID_FORGET: saveMemory({}, 0); status("Mémoire de conversation effacée."); break;
                 case ID_UPDATE: checkUpdate(); break;
+                case ID_THEME: toggleTheme(); break;
+                case ID_CMDS: showCommands(); break;
                 case ID_SVC: toggleService(); break;
                 case ID_KILL: killAll(); break;
                 case ID_MIC: dictate(); break;
@@ -842,6 +873,7 @@ int runGui() {
     HDC dc = GetDC(nullptr);
     g_dpi = GetDeviceCaps(dc, LOGPIXELSX);
     ReleaseDC(nullptr, dc);
+    g_themePref = loadConfig().theme;
     initTheme();
     g_font = makeFont(10, FW_NORMAL);
     g_small = makeFont(9, FW_NORMAL);

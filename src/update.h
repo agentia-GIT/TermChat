@@ -89,10 +89,10 @@ inline bool newer(const std::string & a, const std::string & b) {
 
 // Renvoie true si la vérification a abouti ; r.version reste vide si tout est à jour.
 inline bool check(Release & r, std::string & message) {
-    std::string token = loadToken(), body;
-    int code = httpGet(HOST, LATEST, token, L"application/vnd.github+json", body, 4u << 20);
-    if (code == 401 || code == 403) { message = "Jeton GitHub refusé (expiré ou sans accès au dépôt)."; return false; }
-    if (code == 404) { message = "Aucune version trouvée. Dépôt privé : saisissez un jeton GitHub avec accès en lecture à TermChat."; return false; }
+    std::string body;       // dépôt public : aucun jeton nécessaire
+    int code = httpGet(HOST, LATEST, "", L"application/vnd.github+json", body, 4u << 20);
+    if (code == 403 || code == 429) { message = "GitHub limite temporairement les requêtes : réessayez dans quelques minutes."; return false; }
+    if (code == 404) { message = "Aucune version publiée trouvée sur GitHub."; return false; }
     if (code != 200) { message = "GitHub injoignable (code " + std::to_string(code) + ")."; return false; }
     auto j = nlohmann::json::parse(body);
     std::string tag = j.at("tag_name").get<std::string>();
@@ -142,7 +142,7 @@ inline bool install(const Release & r, std::string & message) {
     const std::string prefix = "https://api.github.com/";
     if (r.url.compare(0, prefix.size(), prefix) != 0) { message = "Adresse de téléchargement inattendue."; return false; }
     std::string exe;
-    int code = httpGet(HOST, widen(r.url.substr(prefix.size() - 1)), loadToken(), L"application/octet-stream", exe, 512u << 20);
+    int code = httpGet(HOST, widen(r.url.substr(prefix.size() - 1)), "", L"application/octet-stream", exe, 512u << 20);
     if (code != 200) { message = "Téléchargement impossible (code " + std::to_string(code) + ")."; return false; }
     if (r.sha256.empty() || sha256(exe) != r.sha256 || exe.compare(0, 2, "MZ") != 0) {
         message = "Empreinte SHA-256 absente ou incorrecte : mise à jour annulée."; return false;

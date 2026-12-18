@@ -60,6 +60,12 @@ Modifier `VERSION` (ex. `1.0.1`) et pousser sur `main` : GitHub Actions compile 
 `./build.sh` sur Ubuntu 24.04 (paquets listés en tête du script).
 
 
+## 2.5.0 — dépôt public, thème, aide intégrée
+
+- Dépôt public : la mise à jour n'a plus besoin de jeton GitHub (le champ a disparu).
+- Bouton **Mode clair / Mode sombre** (section Options), choix conservé.
+- Section **Console** placée en haut à droite, avec le bouton **Commandes mj** : fenêtre qui liste les commandes de base (`mj --oubli`, `--status`, `--stop`...) avec une phrase d'explication.
+
 ## 2.4.1 — l’assistant répond lui-même
 
 Le modèle répond directement aux questions générales et exécute les commandes locales (heure, date, dossiers) ; la recherche web ou la documentation Microsoft n’est utilisée que si vous la demandez, avec repli sur une réponse directe. `date` et `time` ne bloquent plus la console.
