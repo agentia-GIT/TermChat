@@ -60,6 +60,13 @@ Modifier `VERSION` (ex. `1.0.1`) et pousser sur `main` : GitHub Actions compile 
 `./build.sh` sur Ubuntu 24.04 (paquets listés en tête du script).
 
 
+## 2.7.1 — demandes en plusieurs parties
+
+- Une phrase comme « analyse le dossier X et dis-moi comment l'optimiser » est découpée en parties traitées une par une.
+- La sortie de la commande est affichée puis donnée au modèle, qui la commente en texte (aucune commande n'est exécutée pendant le commentaire).
+- Une commande déjà lancée n'est jamais relancée : le modèle doit répondre à partir des résultats déjà obtenus.
+- Les résultats restent dans la mémoire de conversation : « à quoi sert ce programme ? » peut s'appuyer dessus.
+
 ## 2.6.0 — version Kali Linux, mise à jour complète ou exécutable seul
 
 - **Windows** : deux boutons de mise à jour, *Mise à jour complète* (paquet `TermChat-windows-x64.zip` : exécutable + fichiers) et *Exécutable seulement* (`TermChat.exe`). Empreinte SHA-256 vérifiée dans les deux cas.
