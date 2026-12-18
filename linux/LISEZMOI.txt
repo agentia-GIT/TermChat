@@ -5,11 +5,16 @@ mj est un assistant en console : tapez  mj  suivi d'une phrase, il comprend la d
 commande ou l'action (commande bash, application, recherche web, réponse).
 Le service qui garde le modèle en mémoire n'écoute que sur /run/termchat.sock, réservé à root.
 
-Installation
-  1. Décompressez le zip, puis :  sudo ./install.sh
-  2. Ouvrez un nouveau terminal.
-  3. mj --config        choisir le fichier modèle (.gguf), puis  mj --optimiser  pour régler selon la machine.
-  4. mj quelle heure est-il   /   mj va dans documents   /   mj ouvre firefox
+Installation (interface graphique, recommandé)
+  1. Décompressez le zip et ouvrez un terminal dans le dossier.
+  2. Lancez :  ./termchat-gui   (ou  python3 termchat-gui ). Elle demande le mot de passe root si besoin.
+  3. Bouton « Installer mj », puis choisissez le modèle (.gguf), « Optimiser », « Enregistrer ».
+  4. Bouton « Ouvrir un terminal mj », puis :  mj quelle heure est-il  /  mj va dans documents  /  mj ouvre firefox
+  Les fichiers install.sh et termchat.sh sont utilisés par l'interface : il n'est pas nécessaire de les lancer.
+  Prérequis (présents sur Kali) :  sudo apt install python3-gi gir1.2-gtk-3.0
+
+Installation en ligne de commande (sans interface)
+  sudo sh install.sh    puis ouvrez un nouveau terminal et tapez  mj --config
 
 Commandes
   mj <phrase>      exécute la demande
@@ -21,6 +26,7 @@ Commandes
   mj --maj         mise à jour complète (programme + fichiers) depuis GitHub
   mj --maj-exe     mise à jour de l'exécutable seulement
   mj --composants  compare le moteur intégré (llama.cpp) à la dernière version du fournisseur
+  mj --gui         interface graphique
   mj --version     version
 
 Sécurité : par défaut, seules les commandes sans risque (ls, pwd, date...) s'exécutent seules ;

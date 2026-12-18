@@ -28,9 +28,9 @@ strip "$OUT/mj-linux-x64"
 # paquet complet : exécutable + installation + documentation
 rm -rf "$OUT/pkg"/* "$OUT/TermChat-linux-x64.zip"
 cp "$OUT/mj-linux-x64" "$OUT/pkg/mj"
-cp "$HERE/install.sh" "$HERE/termchat.sh" "$HERE/LISEZMOI.txt" "$OUT/pkg/"
+cp "$HERE/install.sh" "$HERE/termchat.sh" "$HERE/termchat-gui" "$HERE/LISEZMOI.txt" "$OUT/pkg/"
 cp "$LLAMA/LICENSE" "$OUT/pkg/LICENSE-llama.cpp.txt"
 cp "$ROOT/composants.json" "$OUT/pkg/composants.json"
-chmod 755 "$OUT/pkg/mj" "$OUT/pkg/install.sh"
-(cd "$OUT/pkg" && zip -q -9 ../TermChat-linux-x64.zip mj install.sh termchat.sh LISEZMOI.txt LICENSE-llama.cpp.txt composants.json)
+chmod 755 "$OUT/pkg/mj" "$OUT/pkg/install.sh" "$OUT/pkg/termchat-gui"
+(cd "$OUT/pkg" && zip -q -9 ../TermChat-linux-x64.zip mj termchat-gui install.sh termchat.sh LISEZMOI.txt LICENSE-llama.cpp.txt composants.json)
 echo "Linux : $OUT/mj-linux-x64 et $OUT/TermChat-linux-x64.zip (version $VERSION)"

@@ -1,0 +1,564 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""TermChat pour Linux : interface graphique (GTK 3).
+
+Réglages du modèle, options, console, mises à jour et test de chat, comme la version Windows.
+Elle pilote le programme "mj" (aucune logique n'est dupliquée) et fonctionne en root.
+Paquets nécessaires (déjà présents sur Kali) : python3-gi gir1.2-gtk-3.0
+"""
+import os
+import pwd
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+
+SCRIPT = os.path.realpath(__file__)
+HERE = os.path.dirname(SCRIPT)
+INSTALL_DIR = "/opt/termchat"
+
+
+# --------------------------------------------------------------- élévation ----
+def ensure_root():
+    """Relance l'interface en root (pkexec, sinon sudo) : mj et son service sont réservés à root."""
+    if os.geteuid() == 0:
+        return
+    env = ["env", "DISPLAY=" + os.environ.get("DISPLAY", ":0")]
+    for k in ("XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"):
+        if os.environ.get(k):
+            env.append(k + "=" + os.environ[k])
+    cmd = [sys.executable, SCRIPT] + sys.argv[1:]
+    if shutil.which("pkexec"):
+        os.execvp("pkexec", ["pkexec"] + env + cmd)
+    if shutil.which("sudo"):
+        os.execvp("sudo", ["sudo", "-E"] + cmd)
+    sys.stderr.write("TermChat fonctionne en root : lancez cette interface avec sudo.\n")
+    sys.exit(1)
+
+
+ensure_root()
+
+try:
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, GLib, Gdk, Pango
+except Exception as exc:  # pragma: no cover
+    sys.stderr.write("Interface impossible (%s).\nInstallez : sudo apt install python3-gi gir1.2-gtk-3.0\n" % exc)
+    sys.exit(1)
+
+CONF_DIR = os.path.join(pwd.getpwnam("root").pw_dir, ".config", "termchat")
+CONF = os.path.join(CONF_DIR, "config.ini")
+GUI_CONF = os.path.join(CONF_DIR, "gui.ini")
+
+COMMANDS = [
+    ("mj <phrase>", "Exécute la demande : commande, application, recherche web ou réponse."),
+    ("mj", "Ouvre une conversation (taper exit pour quitter, cls pour tout oublier)."),
+    ("mj --config", "Menu de réglages en texte (modèle, options)."),
+    ("mj --optimiser", "Règle automatiquement le modèle selon la machine."),
+    ("mj --oubli", "Efface la mémoire des échanges précédents."),
+    ("mj --status", "Affiche l'état du modèle (chargé ou non)."),
+    ("mj --stop", "Décharge le modèle et libère la mémoire."),
+    ("mj --base", "Affiche les demandes apprises (base JSON)."),
+    ("mj --faux", "Oublie la dernière demande apprise si elle était mauvaise."),
+    ("mj --maj", "Mise à jour complète (programme et fichiers) depuis GitHub."),
+    ("mj --maj-exe", "Mise à jour du programme mj seulement."),
+    ("mj --composants", "Compare le moteur intégré à la dernière version du fournisseur."),
+    ("mj --gui", "Ouvre cette interface graphique."),
+    ("mj --version", "Affiche la version."),
+]
+
+TERMINALS = [
+    # (programme, fonction construisant la ligne de commande)
+    ("qterminal", lambda c: ["qterminal", "-e", shlex.join(c)]),
+    ("xfce4-terminal", lambda c: ["xfce4-terminal", "-x"] + c),
+    ("gnome-terminal", lambda c: ["gnome-terminal", "--"] + c),
+    ("mate-terminal", lambda c: ["mate-terminal", "-x"] + c),
+    ("lxterminal", lambda c: ["lxterminal", "-e", shlex.join(c)]),
+    ("konsole", lambda c: ["konsole", "-e"] + c),
+    ("x-terminal-emulator", lambda c: ["x-terminal-emulator", "-e"] + c),
+    ("xterm", lambda c: ["xterm", "-e"] + c),
+]
+
+DARK_CSS = b"""
+window, dialog, .background { background-color: #14181f; color: #e6e9ef; }
+label { color: #e6e9ef; }
+frame > label { color: #6cb6ff; font-weight: bold; }
+frame { border-color: #2c3440; }
+entry, spinbutton, textview, textview text { background-color: #0d1117; color: #e6e9ef; }
+entry, spinbutton { border: 1px solid #2c3440; }
+button { background-image: none; background-color: #232b38; color: #e6e9ef; border: 1px solid #36404f; }
+button:hover { background-color: #2f3a4b; }
+tooltip, tooltip * { color: #14181f; }
+headerbar, .titlebar { background-image: none; background-color: #1b222c; color: #e6e9ef; border-color: #2c3440; }
+headerbar label, .titlebar label { color: #e6e9ef; }
+"""
+LIGHT_CSS = b"""
+window, dialog, .background { background-color: #f3f5f8; color: #1d2330; }
+label { color: #1d2330; }
+frame > label { color: #0b5cad; font-weight: bold; }
+frame { border-color: #c5ccd8; }
+entry, spinbutton, textview, textview text { background-color: #ffffff; color: #1d2330; }
+button { background-image: none; background-color: #e3e8f0; color: #1d2330; border: 1px solid #c5ccd8; }
+button:hover { background-color: #d3dbe8; }
+"""
+
+
+# --------------------------------------------------------------- fichiers ----
+def read_ini(path):
+    data = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.rstrip("\n").split("=", 1)
+                    data[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return data
+
+
+def write_ini(path, items):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for k, v in items:
+            f.write("%s=%s\n" % (k, str(v).replace("\n", " ")))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def mj_path():
+    for p in (os.path.join(INSTALL_DIR, "mj"), os.path.join(HERE, "mj")):
+        if os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def mj_installed():
+    return os.access(os.path.join(INSTALL_DIR, "mj"), os.X_OK)
+
+
+# ------------------------------------------------------------------ fenêtre ----
+class App(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="TermChat")
+        self.set_default_size(780, 900)
+        self.set_icon_name("utilities-terminal")
+        self.css = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self.css, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+        self.theme = 0 if read_ini(GUI_CONF).get("theme") == "light" else 1   # 1 = sombre (défaut)
+        self.busy = False
+
+        bar = Gtk.HeaderBar(show_close_button=True, title="TermChat", subtitle="Assistant en console, exécuteur de tâches")
+        self.theme_btn = Gtk.Button(label="")
+        self.theme_btn.connect("clicked", self.on_theme)
+        self.tip(self.theme_btn, "Bascule entre le mode sombre et le mode clair. Le choix est mémorisé.")
+        bar.pack_end(self.theme_btn)
+        self.set_titlebar(bar)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.add(scroll)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=14)
+        scroll.add(box)
+
+        self.build_console(box)
+        self.build_model(box)
+        self.build_options(box)
+        self.build_save(box)
+        self.build_update(box)
+        self.build_chat(box)
+        self.build_log(box)
+
+        self.load_config()
+        self.apply_theme()
+        self.refresh_state()
+        self.connect("destroy", Gtk.main_quit)
+
+    # -- utilitaires d'interface
+    @staticmethod
+    def tip(widget, text):
+        widget.set_tooltip_text(text)
+
+    def section(self, box, title, intro):
+        frame = Gtk.Frame(label=title)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=10)
+        lab = Gtk.Label(label=intro, xalign=0, wrap=True)
+        lab.get_style_context().add_class("dim-label")
+        inner.pack_start(lab, False, False, 0)
+        frame.add(inner)
+        box.pack_start(frame, False, False, 0)
+        return inner
+
+    def button(self, label, tooltip, handler):
+        b = Gtk.Button(label=label)
+        b.connect("clicked", handler)
+        self.tip(b, tooltip)
+        return b
+
+    def spin(self, lo, hi, step, digits=0):
+        s = Gtk.SpinButton.new_with_range(lo, hi, step)
+        s.set_digits(digits)
+        return s
+
+    # -- sections
+    def build_console(self, box):
+        s = self.section(box, "Console",
+                         "La console est l'assistant : vous tapez « mj » suivi d'une phrase, il exécute la commande ou l'action.")
+        row = Gtk.Box(spacing=8)
+        self.btn_install = self.button("Installer mj", "Copie mj dans /opt/termchat, crée la commande « mj » et la fonction du terminal. "
+                                       "À relancer pour réparer ou mettre à jour l'installation.", self.on_install)
+        self.btn_term = self.button("Ouvrir un terminal mj", "Ouvre un terminal où la commande mj est prête : tapez par exemple « mj quelle heure est-il ».",
+                                    self.on_terminal)
+        row.pack_start(self.btn_install, False, False, 0)
+        row.pack_start(self.btn_term, False, False, 0)
+        row.pack_start(self.button("Commandes mj", "Affiche les commandes de base de mj avec une phrase qui explique leur action.", self.on_commands),
+                       False, False, 0)
+        s.pack_start(row, False, False, 0)
+        self.state_lbl = Gtk.Label(xalign=0, wrap=True)
+        s.pack_start(self.state_lbl, False, False, 0)
+
+    def build_model(self, box):
+        s = self.section(box, "Modèle",
+                         "Fichier du modèle (format GGUF) lu directement par TermChat, sans Ollama ni passerelle.")
+        row = Gtk.Box(spacing=8)
+        self.model = Gtk.Entry(hexpand=True, placeholder_text="/chemin/vers/modele.gguf")
+        self.tip(self.model, "Chemin du fichier modèle .gguf (par exemple Qwen2.5-7B-Instruct en Q4_K_M).")
+        row.pack_start(self.model, True, True, 0)
+        row.pack_start(self.button("Parcourir...", "Choisir le fichier .gguf sur le disque.", self.on_browse), False, False, 0)
+        row.pack_start(self.button("Optimiser", "Règle les couches GPU, le contexte et la longueur selon la machine et le modèle choisi.",
+                                   self.on_optimise), False, False, 0)
+        s.pack_start(row, False, False, 0)
+        grid = Gtk.Grid(column_spacing=12, row_spacing=6)
+        self.gpu = self.spin(0, 999, 1)
+        self.ctx = self.spin(512, 131072, 512)
+        self.maxtok = self.spin(16, 65536, 64)
+        self.temp = self.spin(0, 2, 0.05, 2)
+        self.keep = self.spin(0, 1440, 5)
+        self.memory = self.spin(0, 200, 1)
+        fields = [
+            ("Couches GPU", self.gpu, "0 = processeur seul. Cette version n'utilise pas la carte graphique."),
+            ("Contexte (jetons)", self.ctx, "Taille de la mémoire de travail du modèle. Plus grand = plus de mémoire vive utilisée."),
+            ("Réponse max (jetons)", self.maxtok, "Longueur maximale d'une réponse du modèle."),
+            ("Température", self.temp, "0 = réponses stables et précises, 1 = plus variées. 0,3 convient aux commandes."),
+            ("Maintien (minutes)", self.keep, "Durée pendant laquelle le modèle reste en mémoire sans demande. 0 = toujours."),
+            ("Mémoire (échanges)", self.memory, "Nombre d'échanges retenus d'un appel à l'autre pour comprendre la suite. 0 = aucune."),
+        ]
+        for i, (name, widget, tip) in enumerate(fields):
+            lab = Gtk.Label(label=name, xalign=0)
+            self.tip(lab, tip)
+            self.tip(widget, tip)
+            grid.attach(lab, (i % 2) * 2, i // 2, 1, 1)
+            grid.attach(widget, (i % 2) * 2 + 1, i // 2, 1, 1)
+        s.pack_start(grid, False, False, 0)
+        s.pack_start(Gtk.Label(label="Consignes supplémentaires (facultatif)", xalign=0), False, False, 0)
+        self.system = Gtk.Entry(placeholder_text="Ex. : réponds toujours en une phrase.")
+        self.tip(self.system, "Texte ajouté aux règles envoyées au modèle à chaque demande.")
+        s.pack_start(self.system, False, False, 0)
+
+    def build_options(self, box):
+        s = self.section(box, "Options", "Comment mj se comporte quand il exécute vos demandes.")
+        self.auto_run = Gtk.CheckButton(label="Exécuter sans demander les commandes sans risque (ls, pwd, date...)")
+        self.tip(self.auto_run, "Les commandes inoffensives s'exécutent seules. Les autres demandent toujours une confirmation.")
+        self.no_guard = Gtk.CheckButton(label="Sans garde-fou : tout exécuter sans confirmation")
+        self.tip(self.no_guard, "ATTENTION : même les commandes qui modifient ou suppriment des fichiers s'exécutent sans question. "
+                                "Décoché par défaut.")
+        self.web = Gtk.CheckButton(label="Autoriser la recherche sur internet (duck.ai) quand vous la demandez")
+        self.tip(self.web, "Si vous dites « cherche sur internet... », mj ouvre la recherche dans le navigateur.")
+        for w in (self.auto_run, self.no_guard, self.web):
+            s.pack_start(w, False, False, 0)
+
+    def build_save(self, box):
+        s = self.section(box, "Enregistrement et modèle en mémoire",
+                         "Enregistrer applique les réglages au prochain appel de mj. Décharger libère la mémoire vive.")
+        row = Gtk.Box(spacing=8)
+        row.pack_start(self.button("Enregistrer", "Écrit les réglages dans /root/.config/termchat/config.ini.", self.on_save), False, False, 0)
+        row.pack_start(self.button("Décharger le modèle", "Arrête le service qui garde le modèle en mémoire (mj --stop).", self.on_stop), False, False, 0)
+        row.pack_start(self.button("État du modèle", "Indique si le modèle est chargé en mémoire (mj --status).", self.on_status), False, False, 0)
+        row.pack_start(self.button("Effacer la mémoire", "Oublie les échanges précédents (mj --oubli).", self.on_forget), False, False, 0)
+        s.pack_start(row, False, False, 0)
+
+    def build_update(self, box):
+        s = self.section(box, "Mise à jour",
+                         "Les mises à jour viennent de GitHub (agentia-GIT/TermChat). Le programme est vérifié par empreinte SHA-256.")
+        row = Gtk.Box(spacing=8)
+        row.pack_start(self.button("Mise à jour complète", "Télécharge le paquet complet (programme, interface, fichiers), le réinstalle "
+                                   "et compare le moteur llama.cpp à la dernière version du fournisseur.", self.on_update_full), False, False, 0)
+        row.pack_start(self.button("Exécutable seulement", "Remplace uniquement le programme mj, sans toucher aux autres fichiers.",
+                                   self.on_update_exe), False, False, 0)
+        row.pack_start(self.button("Composants", "Compare le moteur intégré (llama.cpp) à la dernière version publiée par son fournisseur.",
+                                   self.on_components), False, False, 0)
+        s.pack_start(row, False, False, 0)
+
+    def build_chat(self, box):
+        s = self.section(box, "Test de chat",
+                         "Vérifie que le modèle répond. Rien n'est exécuté ici : la commande que mj choisirait est seulement affichée.")
+        self.chat_view = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD_CHAR, cursor_visible=False)
+        self.chat_view.override_font(Pango.FontDescription("monospace 10"))
+        sw = Gtk.ScrolledWindow(min_content_height=130)
+        sw.add(self.chat_view)
+        s.pack_start(sw, True, True, 0)
+        row = Gtk.Box(spacing=8)
+        self.chat_in = Gtk.Entry(hexpand=True, placeholder_text="Ex. : quelle heure est-il ?")
+        self.chat_in.connect("activate", self.on_chat)
+        self.tip(self.chat_in, "Tapez une demande comme dans la console, puis Entrée.")
+        row.pack_start(self.chat_in, True, True, 0)
+        row.pack_start(self.button("Envoyer", "Envoie la demande au modèle (le premier appel charge le modèle : patientez).", self.on_chat),
+                       False, False, 0)
+        s.pack_start(row, False, False, 0)
+
+    def build_log(self, box):
+        s = self.section(box, "Journal", "Résultat des actions ci-dessus.")
+        self.log_view = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD_CHAR, cursor_visible=False)
+        self.log_view.override_font(Pango.FontDescription("monospace 9"))
+        sw = Gtk.ScrolledWindow(min_content_height=140)
+        sw.add(self.log_view)
+        s.pack_start(sw, True, True, 0)
+
+    # -- thème
+    def apply_theme(self):
+        self.css.load_from_data(DARK_CSS if self.theme else LIGHT_CSS)
+        Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", bool(self.theme))
+        self.theme_btn.set_label("Mode clair" if self.theme else "Mode sombre")
+
+    def on_theme(self, _w):
+        self.theme = 0 if self.theme else 1
+        self.apply_theme()
+        try:
+            write_ini(GUI_CONF, [("theme", "dark" if self.theme else "light")])
+        except OSError as exc:
+            self.log("Thème non mémorisé : %s\n" % exc)
+
+    # -- configuration
+    def load_config(self):
+        c = read_ini(CONF)
+        self.model.set_text(c.get("model", ""))
+        self.gpu.set_value(float(c.get("gpu_layers", 0) or 0))
+        self.ctx.set_value(float(c.get("ctx", 4096) or 4096))
+        self.maxtok.set_value(float(c.get("max_tokens", 1024) or 1024))
+        self.temp.set_value(float(c.get("temperature", 0.3) or 0.3))
+        self.keep.set_value(float(c.get("keep", 0) or 0))
+        self.memory.set_value(float(c.get("memory", 10) or 10))
+        self.system.set_text(c.get("system", ""))
+        self.auto_run.set_active(c.get("auto_run", "1") != "0")
+        self.no_guard.set_active(c.get("no_guard", "0") == "1")
+        self.web.set_active(c.get("web", "1") != "0")
+
+    def save_config(self):
+        items = [
+            ("model", self.model.get_text().strip()), ("gpu_layers", int(self.gpu.get_value())),
+            ("ctx", int(self.ctx.get_value())), ("max_tokens", int(self.maxtok.get_value())),
+            ("temperature", "%.2f" % self.temp.get_value()), ("keep", int(self.keep.get_value())),
+            ("no_guard", int(self.no_guard.get_active())), ("memory", int(self.memory.get_value())),
+            ("auto_run", int(self.auto_run.get_active())), ("web", int(self.web.get_active())),
+            ("system", self.system.get_text().strip()),
+        ]
+        write_ini(CONF, items)
+
+    def on_save(self, _w):
+        path = self.model.get_text().strip()
+        if path and not os.path.isfile(path):
+            self.log("Attention : le fichier modèle n'existe pas : %s\n" % path)
+        if self.no_guard.get_active() and not self.confirm(
+                "Sans garde-fou, mj exécutera aussi les commandes qui suppriment ou modifient des fichiers, sans rien demander.\n\nContinuer ?"):
+            self.no_guard.set_active(False)
+            return
+        try:
+            self.save_config()
+            self.log("Réglages enregistrés.\n")
+        except OSError as exc:
+            self.log("Enregistrement impossible : %s\n" % exc)
+
+    def on_browse(self, _w):
+        dlg = Gtk.FileChooserDialog(title="Choisir le modèle (.gguf)", parent=self, action=Gtk.FileChooserAction.OPEN)
+        dlg.add_buttons("Annuler", Gtk.ResponseType.CANCEL, "Choisir", Gtk.ResponseType.OK)
+        flt = Gtk.FileFilter()
+        flt.set_name("Modèles GGUF")
+        flt.add_pattern("*.gguf")
+        dlg.add_filter(flt)
+        if self.model.get_text():
+            dlg.set_filename(self.model.get_text())
+        if dlg.run() == Gtk.ResponseType.OK:
+            self.model.set_text(dlg.get_filename())
+        dlg.destroy()
+
+    # -- journal et exécution
+    def log(self, text):
+        buf = self.log_view.get_buffer()
+        buf.insert(buf.get_end_iter(), text)
+        mark = buf.create_mark(None, buf.get_end_iter(), False)
+        self.log_view.scroll_mark_onscreen(mark)
+
+    def confirm(self, text):
+        dlg = Gtk.MessageDialog(parent=self, flags=0, message_type=Gtk.MessageType.QUESTION,
+                                buttons=Gtk.ButtonsType.YES_NO, text=text)
+        ok = dlg.run() == Gtk.ResponseType.YES
+        dlg.destroy()
+        return ok
+
+    def info(self, text):
+        dlg = Gtk.MessageDialog(parent=self, flags=0, message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK, text=text)
+        dlg.run()
+        dlg.destroy()
+
+    def run_async(self, argv, sink, done=None, header=None):
+        """Lance argv sans bloquer la fenêtre ; chaque ligne de sortie est envoyée à sink."""
+        if self.busy:
+            self.log("Une action est déjà en cours, patientez.\n")
+            return
+        self.busy = True
+        if header:
+            self.log(header)
+        def work():
+            code = -1
+            try:
+                p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True, errors="replace", cwd=HERE)
+                for line in p.stdout:
+                    GLib.idle_add(sink, line)
+                code = p.wait()
+            except OSError as exc:
+                GLib.idle_add(sink, "Impossible de lancer %s : %s\n" % (argv[0], exc))
+            GLib.idle_add(self.finished, code, done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def finished(self, code, done):
+        self.busy = False
+        if done:
+            done(code)
+        self.refresh_state()
+        return False
+
+    def need_mj(self):
+        mj = mj_path()
+        if not mj:
+            self.info("Le programme mj est introuvable. Placez cette interface à côté du fichier « mj » (dossier décompressé) puis cliquez sur « Installer mj ».")
+        return mj
+
+    def tool(self, args, header, done=None):
+        mj = self.need_mj()
+        if mj:
+            self.run_async([mj] + args, self.log, done, header)
+
+    # -- actions
+    def refresh_state(self):
+        mj = os.path.join(INSTALL_DIR, "mj")
+        if mj_installed():
+            try:
+                ver = subprocess.run([mj, "--version"], capture_output=True, text=True, timeout=10).stdout.strip()
+            except Exception:
+                ver = "?"
+            self.state_lbl.set_text("mj est installé (version %s). Ouvrez un terminal mj pour l'utiliser." % ver)
+            self.btn_install.set_label("Réinstaller / réparer mj")
+        else:
+            self.state_lbl.set_text("mj n'est pas encore installé : cliquez sur « Installer mj ».")
+            self.btn_install.set_label("Installer mj")
+        return False
+
+    def on_install(self, _w):
+        script = os.path.join(HERE, "install.sh")
+        if not os.path.isfile(script):
+            script = os.path.join(INSTALL_DIR, "install.sh")
+        if not os.path.isfile(script):
+            self.info("install.sh est introuvable : décompressez le paquet complet et lancez l'interface depuis son dossier.")
+            return
+        self.run_async(["sh", script], self.log, lambda c: self.log("Installation terminée.\n" if c == 0 else "Installation échouée (code %d).\n" % c),
+                       "Installation de mj...\n")
+
+    def on_terminal(self, _w):
+        if not mj_installed() and not self.confirm("mj n'est pas installé : le terminal ne connaîtra pas la commande « mj ».\n\nOuvrir quand même ?"):
+            return
+        shell = os.environ.get("SHELL") or "/bin/bash"
+        if not os.path.basename(shell) in ("bash", "zsh"):
+            shell = shutil.which("zsh") or "/bin/bash"
+        banner = 'echo "TermChat : tapez  mj  suivi de votre demande, par exemple : mj quelle heure est-il"; exec %s -i' % shlex.quote(shell)
+        cmd = ["sh", "-c", banner]
+        for name, build in TERMINALS:
+            if shutil.which(name):
+                try:
+                    subprocess.Popen(build(cmd), cwd=os.path.expanduser("~"), start_new_session=True)
+                    self.log("Terminal ouvert (%s).\n" % name)
+                    return
+                except OSError as exc:
+                    self.log("%s : %s\n" % (name, exc))
+        self.info("Aucun terminal graphique trouvé (qterminal, xfce4-terminal, gnome-terminal, konsole, xterm).")
+
+    def on_commands(self, _w):
+        text = "\n\n".join("%s\n    %s" % (c, d) for c, d in COMMANDS)
+        dlg = Gtk.Dialog(title="Commandes mj", parent=self, flags=0)
+        dlg.add_button("Fermer", Gtk.ResponseType.CLOSE)
+        dlg.set_default_size(620, 560)
+        view = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD, left_margin=10, right_margin=10, top_margin=10)
+        view.override_font(Pango.FontDescription("monospace 10"))
+        view.get_buffer().set_text(text)
+        sw = Gtk.ScrolledWindow()
+        sw.add(view)
+        dlg.get_content_area().pack_start(sw, True, True, 0)
+        dlg.show_all()
+        dlg.run()
+        dlg.destroy()
+
+    def on_optimise(self, _w):
+        try:
+            self.save_config()
+        except OSError as exc:
+            self.log("Enregistrement impossible : %s\n" % exc)
+            return
+        self.tool(["--optimiser"], "Optimisation...\n", lambda c: GLib.idle_add(self.load_config))
+
+    def on_stop(self, _w):
+        self.tool(["--stop"], "Déchargement du modèle...\n")
+
+    def on_status(self, _w):
+        self.tool(["--status"], "État du modèle :\n")
+
+    def on_forget(self, _w):
+        self.tool(["--oubli"], "")
+
+    def after_update(self, code):
+        if code == 0:
+            self.log("Fermez et rouvrez cette interface pour utiliser la nouvelle version.\n")
+
+    def on_update_full(self, _w):
+        self.tool(["--maj"], "Mise à jour complète...\n", self.after_update)
+
+    def on_update_exe(self, _w):
+        self.tool(["--maj-exe"], "Mise à jour de l'exécutable...\n", self.after_update)
+
+    def on_components(self, _w):
+        self.tool(["--composants"], "Composants :\n")
+
+    def on_chat(self, _w):
+        text = self.chat_in.get_text().strip()
+        if not text:
+            return
+        mj = self.need_mj()
+        if not mj:
+            return
+        try:
+            self.save_config()
+        except OSError:
+            pass
+        buf = self.chat_view.get_buffer()
+        def sink(line):
+            buf.insert(buf.get_end_iter(), line)
+            self.chat_view.scroll_mark_onscreen(buf.create_mark(None, buf.get_end_iter(), False))
+            return False
+        buf.insert(buf.get_end_iter(), "Vous : %s\n" % text)
+        self.chat_in.set_text("")
+        self.run_async([mj, text], sink, lambda c: sink("\n"), "")
+
+
+def main():
+    if os.environ.get("DISPLAY", "") == "" and os.environ.get("WAYLAND_DISPLAY", "") == "":
+        sys.stderr.write("Aucun affichage graphique : utilisez mj directement dans un terminal.\n")
+        return 1
+    win = App()
+    win.show_all()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

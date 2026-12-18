@@ -744,6 +744,7 @@ void help() {
         "  mj --faux          oublier la dernière demande apprise\n"
         "  mj --maj           mise à jour complète (programme + fichiers)\n"
         "  mj --maj-exe       mise à jour de l'exécutable seulement\n"
+        "  mj --gui           interface graphique (modèle, options, terminal, mises à jour)\n"
         "  mj --composants    compare le moteur llama.cpp intégré à la dernière version du fournisseur\n"
         "  mj --version       version installée\n"
         "  mj --help          cette aide\n\n"
@@ -957,6 +958,14 @@ int main(int argc, char ** argv) {
     args = trim(args);
     if (args == "--version") { print(std::string(VERSION) + "\n"); return 0; }
     if (args == "--help" || args == "-h") { help(); return 0; }
+    if (args == "--gui") {                           // l'interface (python3 + GTK) se relance elle-même en root
+        std::string gui = exeDir() + "/termchat-gui";
+        if (!exists(gui)) { print("termchat-gui introuvable à côté de mj : réinstallez avec mj --maj.\n"); return 1; }
+        execl("/usr/bin/python3", "python3", gui.c_str(), (char *) nullptr);
+        execlp("python3", "python3", gui.c_str(), (char *) nullptr);
+        print("python3 introuvable (paquets : python3-gi gir1.2-gtk-3.0).\n");
+        return 1;
+    }
     if (!rootOrReexec(argc, argv)) return 1;
     if (args == "--serve") return runServer();
     if (args == "--install") return install();

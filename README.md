@@ -60,6 +60,13 @@ Modifier `VERSION` (ex. `1.0.1`) et pousser sur `main` : GitHub Actions compile 
 `./build.sh` sur Ubuntu 24.04 (paquets listés en tête du script).
 
 
+## 2.8.0 — interface graphique Linux
+
+- `termchat-gui` (GTK 3, Python) : mêmes sections que Windows — Console (installer mj, ouvrir un terminal mj, commandes mj), Modèle (fichier .gguf, Optimiser, réglages), Options, Enregistrement, Mise à jour (complète, exécutable seul, composants), Test de chat, mode clair/sombre, infos-bulles.
+- Remplace l'usage manuel de `install.sh` et `termchat.sh` : le bouton « Installer mj » les appelle, le bouton « Ouvrir un terminal mj » ouvre un terminal prêt.
+- Lancement : `./termchat-gui`, `mj --gui`, `mj-gui` ou le menu des applications. L'interface se relance en root (pkexec ou sudo).
+- Prérequis : `python3-gi` et `gir1.2-gtk-3.0` (présents sur Kali).
+
 ## 2.7.1 — demandes en plusieurs parties
 
 - Une phrase comme « analyse le dossier X et dis-moi comment l'optimiser » est découpée en parties traitées une par une.
