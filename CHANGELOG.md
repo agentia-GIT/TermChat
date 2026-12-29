@@ -1,5 +1,9 @@
 # TermChat : historique des versions
 
+## 2.11.0 (2026-12-29)
+- « Go mj » (Windows) et « Ouvrir un terminal mj » (Linux) : la fenêtre de réglages disparaît et la bulle apparaît tant que la console TermChat est ouverte ; à la fermeture de la console, la bulle disparaît et la fenêtre revient. Double-clic sur la bulle : rouvre la fenêtre. Option : « Bulle lumineuse à la place de la fenêtre ».
+- Rappel : un mj lancé dans une autre console fait toujours apparaître la bulle (5 minutes après le dernier mj, `orb_minutes`).
+
 ## 2.10.0 (2026-12-29)
 - Bulle lumineuse indépendante de la fenêtre (lancée par mj), détection des mj administrateur, journal orb.log, essai `mj --bulle`.
 - Réponses directes aux questions « quelle année / quel jour / quelle heure » (sans modèle). Bulle affichée 5 minutes après le dernier mj (`orb_minutes`).
