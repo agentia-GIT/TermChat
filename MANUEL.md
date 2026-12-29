@@ -17,7 +17,9 @@ TermChat est un assistant en console : tapez `mj` suivi d'une phrase, il compren
 | `mj --gui` / `mj --config` | ouvre l'interface / les réglages |
 
 ## La bulle
-Quand `mj` est lancé, un petit rond lumineux apparaît sur le bureau (fenêtre TermChat réduite si elle était ouverte). Les anneaux tournent doucement ; ils s'accélèrent quand mj travaille. Glisser : déplacer. Double-clic : rouvrir la fenêtre. Clic droit : Ouvrir / Quitter. Elle reste affichée 5 minutes après le dernier mj (réglable : `orb_minutes=` dans config.ini, 0 = jusqu'à Quitter). Désactivable dans Options. Si elle n'apparaît pas : `mj --bulle`, puis lire le journal `orb.log` du dossier de configuration (Windows : `%APPDATA%\TermChat`, Linux : `/root/.config/termchat`).
+**Console TermChat** : « Go mj » (ou `mj --console` sous Windows) ouvre une console sombre avec un rail latéral : bulle animée, état de mj, boutons Console / Historique / Réglages. Clic droit : copier la sélection ou coller ; Ctrl+C interrompt la commande. Sous Linux elle utilise VTE (`sudo apt install gir1.2-vte-2.91`), sinon un terminal externe s'ouvre.
+
+Dans une autre console, quand `mj` est lancé, un petit rond lumineux apparaît sur le bureau (fenêtre TermChat réduite si elle était ouverte). Les anneaux tournent doucement ; ils s'accélèrent quand mj travaille. Glisser : déplacer. Double-clic : rouvrir la fenêtre. Clic droit : Ouvrir / Quitter. Elle reste affichée 5 minutes après le dernier mj (réglable : `orb_minutes=` dans config.ini, 0 = jusqu'à Quitter). Désactivable dans Options. Si elle n'apparaît pas : `mj --bulle`, puis lire le journal `orb.log` du dossier de configuration (Windows : `%APPDATA%\TermChat`, Linux : `/root/.config/termchat`).
 
 ## Fermer l'application
 Fermer la fenêtre arrête le service et décharge le modèle (libère la mémoire). mj le relance à la demande suivante.

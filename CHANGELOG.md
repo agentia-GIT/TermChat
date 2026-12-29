@@ -1,5 +1,11 @@
 # TermChat : historique des versions
 
+## 2.12.0 (2026-12-29)
+- Console TermChat intégrée (design « rail latéral ») : « Go mj » (Windows) et « Ouvrir un terminal mj » (Linux, VTE) ouvrent une fenêtre sombre dont la bulle animée fait partie (en haut du rail), avec l'état (En attente / En cours / mj travaille) et trois boutons : Console, Historique des commandes, Réglages. La fenêtre de réglages se masque à l'ouverture et revient à la fermeture. `mj --console` (Windows) l'ouvre directement.
+- Windows : sélection/copie (clic droit : copier ou coller), Ctrl+C interrompt la commande en cours, historique (flèches), défilement, cd, changement de lecteur, set, cls, exit. mj y fonctionne en ligne et en conversation, et les commandes proposées sont exécutées. Programmes exigeant un vrai terminal (éditeurs plein écran, ssh interactif) : utiliser une console classique.
+- Linux : repli automatique sur un terminal externe si VTE (gir1.2-vte-2.91) est absent.
+- L'option « Bulle lumineuse » ne concerne plus que mj lancé dans une autre console.
+
 ## 2.11.0 (2026-12-29)
 - « Go mj » (Windows) et « Ouvrir un terminal mj » (Linux) : la fenêtre de réglages disparaît et la bulle apparaît tant que la console TermChat est ouverte ; à la fermeture de la console, la bulle disparaît et la fenêtre revient. Double-clic sur la bulle : rouvre la fenêtre. Option : « Bulle lumineuse à la place de la fenêtre ».
 - Rappel : un mj lancé dans une autre console fait toujours apparaître la bulle (5 minutes après le dernier mj, `orb_minutes`).
