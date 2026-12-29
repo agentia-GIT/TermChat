@@ -1,0 +1,23 @@
+# TermChat : historique des versions
+
+## 2.10.0 (2026-12-29)
+- Bulle lumineuse indépendante de la fenêtre (lancée par mj), détection des mj administrateur, journal orb.log, essai `mj --bulle`.
+- Réponses directes aux questions « quelle année / quel jour / quelle heure » (sans modèle). Bulle affichée 5 minutes après le dernier mj (`orb_minutes`).
+- Fermer la fenêtre (ou Quitter dans la bulle) arrête le service.
+- Test de vitesse des disques dans « Optimiser » et `mj --disques` : conseil et copie du modèle sur le disque le plus rapide.
+- Linux : version affichée dans l'interface.
+
+## 2.9.0 (2026-12-29)
+- Bulle lumineuse (fenêtre réduite en rond déplaçable, anneaux qui tournent quand mj travaille).
+
+## 2.8.0
+- Interface graphique Linux (GTK) : installation, terminal, modèle, options, mise à jour, test.
+
+## 2.7.1
+- Demandes en plusieurs parties : exécution puis commentaire du résultat par le modèle.
+
+## 2.7.0
+- composants.json, licence du moteur, rapport des composants, nettoyage des fichiers 1.x.
+
+## 2.6.0
+- Version Kali Linux (root), mise à jour complète ou exécutable seul.
