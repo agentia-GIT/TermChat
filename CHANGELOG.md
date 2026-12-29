@@ -1,5 +1,9 @@
 # TermChat : historique des versions
 
+## 2.12.1 (2026-12-29)
+- Linux : plus de bulle isolée sur le bureau quand la console TermChat est ouverte (mj n'en lance plus dans cette console).
+- Linux : lanceur sans terminal « TermChat » (menu des applications, épinglable dans le dock/la barre) avec icône propre ; il ouvre directement la console (`termchat-gui --console`), action « Réglages » au clic droit.
+
 ## 2.12.0 (2026-12-29)
 - Console TermChat intégrée (design « rail latéral ») : « Go mj » (Windows) et « Ouvrir un terminal mj » (Linux, VTE) ouvrent une fenêtre sombre dont la bulle animée fait partie (en haut du rail), avec l'état (En attente / En cours / mj travaille) et trois boutons : Console, Historique des commandes, Réglages. La fenêtre de réglages se masque à l'ouverture et revient à la fermeture. `mj --console` (Windows) l'ouvre directement.
 - Windows : sélection/copie (clic droit : copier ou coller), Ctrl+C interrompt la commande en cours, historique (flèches), défilement, cd, changement de lecteur, set, cls, exit. mj y fonctionne en ligne et en conversation, et les commandes proposées sont exécutées. Programmes exigeant un vrai terminal (éditeurs plein écran, ssh interactif) : utiliser une console classique.
