@@ -1,0 +1,34 @@
+# Publie une release à partir des ZIP déposés dans releases/ (aucune source nécessaire).
+name: release-zip
+on:
+  push:
+    branches: [main]
+    paths: ['releases/**']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: release-zip
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publier la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          win="$(ls releases/TermChat-windows-v*.zip | sort -V | tail -n1)"
+          v="${win##*-v}"; v="${v%.zip}"
+          lin="releases/TermChat-linux-v${v}.zip"
+          test -f "$lin"
+          if gh release view "v$v" >/dev/null 2>&1; then echo "v$v existe déjà"; exit 0; fi
+          mkdir -p out/w out/l
+          unzip -q "$win" -d out/w
+          unzip -q "$lin" -d out/l
+          cp "$win" out/TermChat-windows-x64.zip
+          cp "$lin" out/TermChat-linux-x64.zip
+          cp out/w/TermChat.exe out/TermChat.exe
+          cp out/l/mj out/mj-linux-x64
+          gh release create "v$v" out/TermChat.exe out/TermChat-windows-x64.zip out/mj-linux-x64 out/TermChat-linux-x64.zip \
+            --target "$GITHUB_SHA" --title "TermChat v$v" --notes-file CHANGELOG.md --latest
